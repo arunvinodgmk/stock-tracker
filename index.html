@@ -171,31 +171,54 @@
     }
 
     async function fetchStockHistory(ticker) {
-      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=1y&interval=1d`;
-      const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`;
+  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=1y&interval=1d`;
+  const proxies = [
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`,
+    `https://corsproxy.io/?url=${encodeURIComponent(yahooUrl)}`,
+    `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(yahooUrl)}`
+  ];
+
+  let data = null;
+  for (const proxyUrl of proxies) {
+    try {
       const res = await fetch(proxyUrl);
-      if (!res.ok) throw new Error('Network error fetching price data');
-      const data = await res.json();
-      const result = data?.chart?.result?.[0];
-      if (!result) throw new Error(`Symbol "${ticker}" not found.`);
-
-      const timestamps = result.timestamp || [];
-      const closes = result.indicators?.quote?.[0]?.close || [];
-      const highs = result.indicators?.quote?.[0]?.high || [];
-
-      const history = [];
-      let oneYearHigh = 0;
-
-      for (let i = 0; i < timestamps.length; i++) {
-        const c = closes[i];
-        const h = highs[i];
-        if (c == null) continue;
-        const dateStr = new Date(timestamps[i] * 1000).toISOString().split('T')[0];
-        history.push({ date: dateStr, price: +c.toFixed(2) });
-        if (h != null && h > oneYearHigh) oneYearHigh = +h.toFixed(2);
-        if (c > oneYearHigh) oneYearHigh = +c.toFixed(2);
+      if (res.ok) {
+        data = await res.json();
+        if (data?.chart?.result?.[0]) break;
       }
+    } catch (e) {
+      // try next proxy
+    }
+  }
 
+  const result = data?.chart?.result?.[0];
+  if (!result) throw new Error(`Could not fetch "${ticker}" right now.`);
+
+  const timestamps = result.timestamp || [];
+  const closes = result.indicators?.quote?.[0]?.close || [];
+  const highs = result.indicators?.quote?.[0]?.high || [];
+
+  const history = [];
+  let oneYearHigh = 0;
+
+  for (let i = 0; i < timestamps.length; i++) {
+    const c = closes[i];
+    const h = highs[i];
+    if (c == null) continue;
+    const dateStr = new Date(timestamps[i] * 1000).toISOString().split('T')[0];
+    history.push({ date: dateStr, price: +c.toFixed(2) });
+    if (h != null && h > oneYearHigh) oneYearHigh = +h.toFixed(2);
+    if (c > oneYearHigh) oneYearHigh = +c.toFixed(2);
+  }
+
+  if (history.length === 0) throw new Error('No historical prices returned.');
+  const currentPrice = result.meta?.regularMarketPrice
+    ? +result.meta.regularMarketPrice.toFixed(2)
+    : history[history.length - 1].price;
+  if (currentPrice > oneYearHigh) oneYearHigh = currentPrice;
+
+  return { currentPrice, oneYearHigh, history };
+}
       if (history.length === 0) throw new Error('No historical prices returned.');
       const currentPrice = result.meta?.regularMarketPrice
         ? +result.meta.regularMarketPrice.toFixed(2)
