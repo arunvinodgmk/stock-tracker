@@ -6,7 +6,7 @@ Writes into the folder given as the first argument (kept between runs):
   news/<symbol>.json  recent headlines
 Share symbols and names come from shares.json. No personal data is used here.
 """
-import datetime as dt, email.utils, json, os, pathlib, sys, time
+import datetime as dt, email.utils, json, os, pathlib, re, sys, time
 import urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -91,6 +91,11 @@ def collect_history(old):
     for sym, r in rows.items():
         first = at[min(r['closes'])]
         shares[sym] = {'from': first, 'high': r['high'], 'close': [r['closes'].get(d) for d in dates[first:]]}
+        # A very large one-day drop is often a split, bonus or demerger, not a real fall.
+        days = sorted(r['closes'])
+        for a, b in zip(days, days[1:]):
+            if r['closes'][b] < r['closes'][a] * 0.77:
+                shares[sym]['drop'] = b
     return {'updated': NOW.isoformat(timespec='seconds'), 'dates': dates, 'shares': shares}
 
 
@@ -119,11 +124,15 @@ def collect_quotes(old, history):
     return {'updated': NOW.isoformat(timespec='seconds') if fresh else old.get('updated'), 'quotes': quotes}
 
 
+# Plain price pages are not news
+JUNK = re.compile(r'(share|stock) price(\s*(today|live|target)?\s*($|[-,|:&(]|nse|bse|and news))|stock price (live|today)', re.I)
+
+
 def collect_news():
     def one(pair):
         sym, name = pair
         clean = name.split('(')[0].strip()
-        q = urllib.parse.quote(f'"{clean}" (share OR stock OR shares) when:30d')
+        q = urllib.parse.quote(f'"{clean}" (shares OR NSE OR Nifty OR Sensex) when:30d')
         raw = get(f'https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en', tries=2)
         items = []
         try:
@@ -132,6 +141,8 @@ def collect_news():
                 title = (it.findtext('title') or '').strip()
                 if src and title.endswith(' - ' + src):
                     title = title[:-len(src) - 3]
+                if JUNK.search(title) or 'sport' in src.lower() or src.startswith('Google'):
+                    continue
                 when = email.utils.parsedate_to_datetime(it.findtext('pubDate'))
                 items.append({'title': title, 'source': src, 'time': when.isoformat(), 'link': it.findtext('link')})
         except (TypeError, ValueError, ET.ParseError):
@@ -148,6 +159,9 @@ def collect_news():
 
 state = load('state.json')
 history = load('history.json')
+FORMAT = 2  # raise this to rebuild the history and news files
+if state.get('format') != FORMAT:
+    history, state = {}, {'format': FORMAT}
 stale = age_hours(history.get('updated')) > 20 or (NOW.hour >= 10 and history.get('updated', '')[:13] < NOW.strftime('%Y-%m-%dT10'))
 if stale or set(SHARES) - set(history.get('shares', {})) - set(state.get('missing', [])):
     history = collect_history(history)
