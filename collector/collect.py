@@ -5,6 +5,7 @@ Writes into the folder given as the first argument (kept between runs):
   history.json  daily closing prices for 2 years
   news/<symbol>.json  recent headlines
   metrics.json  figures behind the scorecard (trend, daily movement, dividends)
+  sizes.json    number of shares of each company, to work out its market cap
 Share symbols and names come from shares.json. No personal data is used here.
 """
 import datetime as dt, email.utils, json, os, pathlib, re, statistics, sys, time
@@ -94,14 +95,15 @@ def collect_history(old):
     rows = {}
 
     def one(sym):
-        raw = get(f'https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=2y&interval=1d&events=div')
+        raw = get(f'https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=2y&interval=1d&events=div%7Csplit')
         try:
             r = json.loads(raw)['chart']['result'][0]
             q = r['indicators']['quote'][0]
             closes = {day(t): round(c, 2) for t, c in zip(r['timestamp'], q['close']) if c is not None}
             high = max([h for h in q['high'] if h is not None] + list(closes.values()))
             divs = sorted((day(d['date']), round(d['amount'], 4)) for d in (r.get('events') or {}).get('dividends', {}).values())
-            rows[sym] = {'closes': closes, 'high': round(high, 2), 'divs': divs,
+            splits = sorted((day(d['date']), d['numerator'] / d['denominator']) for d in (r.get('events') or {}).get('splits', {}).values())
+            rows[sym] = {'splits': splits, 'closes': closes, 'high': round(high, 2), 'divs': divs,
                          'bars': [b for b in zip(q['high'], q['low'], q['close'], q['volume']) if None not in b and b[2]]}
         except (TypeError, KeyError, IndexError, ValueError):
             print('no history', sym)
@@ -123,9 +125,43 @@ def collect_history(old):
         for a, b in zip(days, days[1:]):
             if r['closes'][b] < r['closes'][a] * 0.77:
                 shares[sym]['drop'] = b
+    for sym, r in rows.items():
+        if r['splits']:
+            shares[sym]['splits'] = r['splits']
     store('metrics.json', {'updated': NOW.isoformat(timespec='seconds'),
                            'shares': {s: metrics(r, shares[s].get('drop')) for s, r in rows.items()}})
     return {'updated': NOW.isoformat(timespec='seconds'), 'dates': dates, 'shares': shares}
+
+
+def collect_sizes(old, history):
+    """Number of shares from each company's latest results, as [count, date]."""
+    sizes, kinds = dict(old.get('shares', {})), ('quarterlyOrdinarySharesNumber', 'annualOrdinarySharesNumber')
+    end = int(NOW.timestamp())
+
+    def one(sym):
+        s = urllib.parse.quote(sym)
+        raw = get(f'https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{s}?symbol={s}'
+                  f'&type={",".join(kinds)}&period1={end - 800 * 86400}&period2={end}')
+        try:
+            found = [(x['asOfDate'], x['reportedValue']['raw']) for r in json.loads(raw)['timeseries']['result']
+                     for k in kinds for x in r.get(k) or [] if x and x['reportedValue']['raw'] > 0]
+            when, count = max(found)
+        except (TypeError, KeyError, ValueError):
+            print('no share count', sym)
+            return 0
+        # Splits and bonus shares after that date
+        for d, times in history.get('shares', {}).get(sym, {}).get('splits', []):
+            if d > when:
+                print('split after results', sym, d, times)
+                count *= times
+        sizes[sym] = [round(count), when]
+        return 1
+
+    with ThreadPoolExecutor(4) as pool:
+        done = sum(pool.map(one, SHARES))
+    print('share counts', done, 'of', len(SHARES))
+    if done > len(SHARES) / 2:
+        store('sizes.json', {'updated': NOW.isoformat(timespec='seconds'), 'shares': sizes})
 
 
 def collect_quotes(old, history):
@@ -188,7 +224,7 @@ def collect_news():
 
 state = load('state.json')
 history = load('history.json')
-FORMAT = 3  # raise this to rebuild the history and news files
+FORMAT = 4  # raise this to rebuild the history and news files
 if state.get('format') != FORMAT:
     history, state = {}, {'format': FORMAT, 'news': state.get('news')}
 stale = age_hours(history.get('updated')) > 20 or (NOW.hour >= 10 and history.get('updated', '')[:13] < NOW.strftime('%Y-%m-%dT10'))
@@ -196,6 +232,8 @@ if stale or set(SHARES) - set(history.get('shares', {})) - set(state.get('missin
     history = collect_history(history)
     state['missing'] = sorted(set(SHARES) - set(history.get('shares', {})))
     store('history.json', history)
+if age_hours(load('sizes.json').get('updated')) > 20:
+    collect_sizes(load('sizes.json'), history)
 store('quotes.json', collect_quotes(load('quotes.json'), history))
 if age_hours(state.get('news')) > 3.5 and collect_news() > len(SHARES) / 2:
     state['news'] = NOW.isoformat(timespec='seconds')
