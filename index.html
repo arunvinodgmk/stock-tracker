@@ -685,17 +685,52 @@
       }
     }
 
-    let refreshing = false, refreshAgain = false;
+    let refreshing = false, refreshAgain = false, lastRefresh = 0;
+    const priceTime = (d) => d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 
-    // Prices collected on GitHub. Returns when they were collected, or null if they can't be read.
-    async function applyFeed() {
-      const read = async (f) => {
-        const res = await fetch(FEED + f);
-        if (!res.ok) throw new Error(f + ' ' + res.status);
-        return res.json();
-      };
+    // Market hours with a little time for the last prices: 9:15 am to 3:50 pm IST, Monday to Friday
+    function marketHours(now = Date.now()) {
+      const d = new Date(now + 19800000), mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+      return d.getUTCDay() >= 1 && d.getUTCDay() <= 5 && mins >= 555 && mins <= 950;
+    }
+
+    function autoRefresh() {
+      if (document.hidden || !marketHours() || Date.now() - lastRefresh < 290000) return;
+      refreshAllStocks(true);
+    }
+
+    let historyFeed = null, newestPrice = 0;
+
+    async function readFeed(file) {
+      const res = await fetch(FEED + file);
+      if (!res.ok) throw new Error(file + ' ' + res.status);
+      return res.json();
+    }
+
+    // The API shows new prices within a minute; the plain link can be 5 minutes behind.
+    async function readQuotes() {
       try {
-        const [q, h, m] = await Promise.all([read('quotes.json'), read('history.json'), read('metrics.json').catch(() => null)]);
+        const res = await fetch('https://api.github.com/repos/arunvinodgmk/stock-tracker/contents/quotes.json?ref=data', { headers: { Accept: 'application/vnd.github.raw+json' } });
+        if (res.ok) return await res.json();
+      } catch (e) { /* use the plain link */ }
+      return readFeed('quotes.json');
+    }
+
+    const indianDay = (ms) => new Date(ms + 19800000).toISOString().split('T')[0];
+
+    // Prices collected on GitHub. Returns the time of the latest market price, or null if they can't be read.
+    async function applyFeed(auto) {
+      try {
+        const keepHistory = auto && historyFeed && Date.now() - historyFeed.readAt < 3 * 36e5;
+        const [q, h, m] = await Promise.all([
+          readQuotes(),
+          keepHistory ? historyFeed : readFeed('history.json'),
+          keepHistory ? null : readFeed('metrics.json').catch(() => null)
+        ]);
+        const latest = Math.max(...Object.values(q.quotes).map(x => x.time || 0)) * 1000;
+        if (auto && latest < newestPrice) return null; // the backup link was behind
+        newestPrice = Math.max(newestPrice, latest);
+        if (!keepHistory) historyFeed = Object.assign(h, { readAt: Date.now() });
         if (m) metricsFeed = m.shares;
         for (const s of stocks) {
           const quote = q.quotes[s.symbol], row = h.shares[s.symbol];
@@ -703,32 +738,45 @@
           if (!quote || !row) continue;
           const history = [];
           row.close.forEach((c, i) => { if (c != null) history.push({ date: h.dates[row.from + i], price: c }); });
+          // Add the current price as the newest point
+          const date = quote.time ? indianDay(quote.time * 1000) : null;
+          const last = history[history.length - 1];
+          if (date && last && date === last.date) last.price = quote.price;
+          else if (date && last && date > last.date) history.push({ date, price: quote.price });
           fullHistory.set(s.symbol, history);
           Object.assign(s, {
-            currentPrice: quote.price, twoYearHigh: Math.max(quote.high, row.high), history: weekly(history), lastUpdated: q.updated.split('T')[0],
-            bigDrop: row.drop || null
+            currentPrice: quote.price, twoYearHigh: Math.max(quote.high, row.high), history: weekly(history),
+            lastUpdated: q.updated.split('T')[0], bigDrop: row.drop || null
           });
         }
-        return { time: new Date(q.updated), has: (sym) => !!(q.quotes[sym] && h.shares[sym]) };
+        return { time: new Date(latest || q.updated), has: (sym) => !!(q.quotes[sym] && h.shares[sym]) };
       } catch (e) {
         console.error(e);
         return null;
       }
     }
 
-    async function refreshAllStocks() {
+    // auto: the 5-minute update. It is quiet, and leaves Google Drive and shares from other sources alone.
+    async function refreshAllStocks(auto = false) {
       if (!stocks.length) return;
-      if (refreshing) { refreshAgain = true; return; }
+      if (refreshing) { if (!auto) refreshAgain = true; return; }
       refreshing = true;
       do {
         refreshAgain = false;
-        setStatus('Updating prices...');
-        const feed = await applyFeed();
+        if (!auto) setStatus('Updating prices...');
+        const feed = await applyFeed(auto);
+        lastRefresh = Date.now();
+        if (auto && !feed) break; // try again at the next turn
         renderTable();
         renderDetails();
         // Shares that are not collected on GitHub are fetched one by one.
         const others = stocks.filter(s => !feed?.has(s.symbol));
         const failed = [];
+        if (auto) {
+          saveLocal();
+          setStatus(`Prices as of ${priceTime(feed.time)}. Updates every 5 minutes in market hours.`);
+          break;
+        }
         if (feed || others.length <= 10) {
           for (const s of others) {
             try {
@@ -738,10 +786,10 @@
         }
         if (others.length) { renderTable(); if (others.some(s => s.symbol === selectedSymbol)) renderDetails(); }
         await save();
-        const when = feed && feed.time.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+        const when = feed && priceTime(feed.time);
         if (!feed) setStatus('Could not read the latest prices. Showing the last saved prices. Press "Update All Prices" to try again.');
-        else if (failed.length) setStatus(`Prices collected ${when}. Could not get prices for ${failed.slice(0, 5).join(', ')}${failed.length > 5 ? ` and ${failed.length - 5} more` : ''}.`);
-        else setStatus(`Prices collected ${when}.`);
+        else if (failed.length) setStatus(`Prices as of ${when}. Could not get prices for ${failed.slice(0, 5).join(', ')}${failed.length > 5 ? ` and ${failed.length - 5} more` : ''}.`);
+        else setStatus(`Prices as of ${when}. Updates every 5 minutes in market hours.`);
       } while (refreshAgain);
       refreshing = false;
     }
@@ -1439,12 +1487,14 @@
     document.getElementById('addForm').addEventListener('submit', hideSuggestions);
 
     document.getElementById('driveLoginBtn').addEventListener('click', signInDrive);
-    document.getElementById('refreshAllBtn').addEventListener('click', refreshAllStocks);
+    document.getElementById('refreshAllBtn').addEventListener('click', () => refreshAllStocks());
     document.getElementById('addListBtn').addEventListener('click', addMyList);
 
     renderTable();
     renderDetails();
     if (stocks.length > 0) refreshAllStocks();
+    setInterval(autoRefresh, 30000); // checks every 30 seconds whether 5 minutes have passed
+    document.addEventListener('visibilitychange', autoRefresh); // catch up when you return to this tab
   </script>
 </body>
 </html>
