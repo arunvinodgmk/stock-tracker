@@ -190,7 +190,7 @@ state = load('state.json')
 history = load('history.json')
 FORMAT = 3  # raise this to rebuild the history and news files
 if state.get('format') != FORMAT:
-    history, state = {}, {'format': FORMAT}
+    history, state = {}, {'format': FORMAT, 'news': state.get('news')}
 stale = age_hours(history.get('updated')) > 20 or (NOW.hour >= 10 and history.get('updated', '')[:13] < NOW.strftime('%Y-%m-%dT10'))
 if stale or set(SHARES) - set(history.get('shares', {})) - set(state.get('missing', [])):
     history = collect_history(history)
