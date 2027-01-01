@@ -86,6 +86,15 @@
     .open .narrow-only { display: block; font-size: 0.8rem; }
     td { white-space: nowrap; }
     .stock-name { white-space: normal; }
+    .cap { font-size: 0.76rem; font-weight: 600; color: var(--accent); white-space: nowrap; }
+    .cap:hover { text-decoration: underline; }
+    .about { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+    .about h3 { margin-bottom: 6px; }
+    .about p { font-size: 0.9rem; line-height: 1.45; }
+    .about dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin-top: 10px; font-size: 0.88rem; }
+    .about dt { color: var(--muted); }
+    .about dd { margin: 0; }
+    .about small { display: block; margin-top: 10px; color: var(--muted); font-size: 0.76rem; }
     .spark { display: block; width: 130px; height: 34px; }
     .spark-none { color: var(--muted); font-size: 0.78rem; }
 
@@ -274,6 +283,7 @@
         </div>
       </div>
       <div id="excelMsg" class="trade-msg" role="status" style="min-height:0;"></div>
+      <div id="about" class="about"></div>
       <div class="chart-box"><canvas id="priceChart"></canvas></div>
       <div id="stats" class="stats"></div>
       <div id="scorecard" class="scorecard"></div>
@@ -338,6 +348,8 @@
     const FEED = 'https://raw.githubusercontent.com/arunvinodgmk/stock-tracker/data/';
     const newsCache = new Map();
     let metricsFeed = {}; // figures for the scorecard
+    let sizesFeed = {}; // number of shares of each company
+    let companies = {}; // companies.json: founded year, business, description
     const fullHistory = new Map(); // daily prices for the big chart; only weekly points are saved
     const weekly = (h) => h.filter((_, i) => (h.length - 1 - i) % 5 === 0);
     const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0];
@@ -491,7 +503,7 @@
         tr.onkeydown = (e) => { if (e.key === 'Enter') openShare(s.symbol); };
         tr.innerHTML = `
           <td class="wide-only"><strong>#${idx + 1}</strong></td>
-          <td><strong>${s.symbol}</strong><div class="stock-name"></div></td>
+          <td><strong>${s.symbol}</strong><div class="stock-name"></div><span class="cap" title="Market cap. Click to read about the company."></span></td>
           <td>${sparkline(s)}</td>
           <td class="wide-only">${s.dateAdded}</td>
           <td><strong>${s.currentPrice ? fmtINR(s.currentPrice) : 'Waiting...'}</strong><div class="narrow-only ${!s.twoYearHigh ? '' : fallPct > 0 ? 'fall' : 'gain'}">${fallText}</div></td>
@@ -500,11 +512,41 @@
           <td class="wide-only"><strong>${getPosition(s).qty}</strong></td>
         `;
         tr.cells[1].querySelector('.stock-name').textContent = s.name || '';
+        const cap = tr.cells[1].querySelector('.cap');
+        cap.textContent = capShort(s);
+        cap.onclick = () => { document.getElementById('detailSection').scrollTop = 0; };
         tbody.appendChild(tr);
       });
       if (!shown) tbody.innerHTML = '<tr><td colspan="8" class="empty-state" style="white-space:normal;">No share in your list matches. To add a new share, use the box at the top.</td></tr>';
       document.getElementById('listCount').textContent = listSearch.value.trim() ? `${shown} of ${stocks.length}` : '';
       wrap.scrollTop = scrollTop;
+    }
+
+    // ---------- Market cap and company facts ----------
+    // The facts are kept under the NSE symbol, so a BSE entry of the same company finds them too.
+    const companyOf = (feed, symbol) => feed[symbol] || feed[baseOf(symbol) + '.NS'];
+    // Rs crore: number of shares x latest price
+    const marketCap = (s) => (companyOf(sizesFeed, s.symbol)?.[0] || 0) * (s.currentPrice || 0) / 1e7;
+    function thousandCrores(crores) {
+      const t = crores / 1000;
+      return t.toLocaleString('en-IN', { maximumFractionDigits: t >= 100 ? 0 : t >= 1 ? 1 : 2 });
+    }
+    const capShort = (s) => marketCap(s) ? `₹${thousandCrores(marketCap(s))} thousand Cr` : '';
+
+    function renderAbout(stock) {
+      const box = document.getElementById('about');
+      const c = companyOf(companies, stock.symbol), cap = marketCap(stock);
+      const add = (parent, tag, text) => parent.appendChild(Object.assign(document.createElement(tag), { textContent: text }));
+      box.textContent = '';
+      add(box, 'h3', 'About the company');
+      add(box, 'p', c ? c.about : 'There is no description for this company yet.');
+      const facts = add(box, 'dl', '');
+      for (const [k, v] of [
+        ['Market cap', cap ? `₹${thousandCrores(cap)} thousand crore (₹${Math.round(cap).toLocaleString('en-IN')} crore)` : 'Not available'],
+        ['Founded', c?.founded || 'Not available'],
+        ['Business', c?.business || 'Not available']
+      ]) { add(facts, 'dt', k); add(facts, 'dd', v); }
+      if (cap) add(box, 'small', 'Market cap = number of shares in the latest company results × latest price.');
     }
 
     function openShare(symbol) {
@@ -545,6 +587,8 @@
         ? `<strong>${fmtINR(stock.currentPrice)}</strong> · 2-year high ${stock.twoYearHigh ? fmtINR(stock.twoYearHigh) + ` · <span class="fall">${getFallPct(stock).toFixed(2)}% below</span>` : '–'}`
         : 'Waiting for price';
       if (stock.bigDrop) line.innerHTML += `<div class="warn" style="font-size:0.8rem;margin-top:4px;">⚠ ${dropNote(stock)}</div>`;
+
+      renderAbout(stock);
 
       const history = fullHistory.get(stock.symbol) || stock.history || [];
       chart = new Chart(document.getElementById('priceChart').getContext('2d'), {
@@ -712,7 +756,9 @@
         }
 
         const pos = getPosition(stock);
-        const info = [['Share', stock.symbol], ['Company', stock.name || ''], ['Current price (Rs)', stock.currentPrice], ['2-year high (Rs)', stock.twoYearHigh || ''],
+        const facts = companyOf(companies, stock.symbol);
+        const info = [['Share', stock.symbol], ['Company', stock.name || ''], ['Market cap (Rs crore)', Math.round(marketCap(stock)) || 'Not available'],
+          ['Founded', facts?.founded || 'Not available'], ['Business', facts?.business || 'Not available'], ['Current price (Rs)', stock.currentPrice], ['2-year high (Rs)', stock.twoYearHigh || ''],
           ['Quantity held', pos.qty], ['Average buy price (Rs)', +pos.avg.toFixed(2)], ['Downloaded on', today()], ['Source', 'Yahoo Finance prices. The newest row is the latest price, not always a final close.']];
         XLSX.utils.book_append_sheet(wb, sheet([['Detail', 'Value'], ...info], [24, 40], [null, '#,##0.##']), 'Summary');
 
@@ -879,16 +925,20 @@
     async function applyFeed(auto) {
       try {
         const keepHistory = auto && historyFeed && Date.now() - historyFeed.readAt < 3 * 36e5;
-        const [q, h, m] = await Promise.all([
+        const [q, h, m, z, c] = await Promise.all([
           readQuotes(),
           keepHistory ? historyFeed : readFeed('history.json'),
-          keepHistory ? null : readFeed('metrics.json').catch(() => null)
+          keepHistory ? null : readFeed('metrics.json').catch(() => null),
+          keepHistory ? null : readFeed('sizes.json').catch(() => null),
+          Object.keys(companies).length ? null : fetch('companies.json').then(r => r.ok ? r.json() : null).catch(() => null)
         ]);
         const latest = Math.max(...Object.values(q.quotes).map(x => x.time || 0)) * 1000;
         if (auto && latest < newestPrice) return null; // the backup link was behind
         newestPrice = Math.max(newestPrice, latest);
         if (!keepHistory) historyFeed = Object.assign(h, { readAt: Date.now() });
         if (m) metricsFeed = m.shares;
+        if (z) sizesFeed = z.shares;
+        if (c) companies = c;
         for (const s of stocks) {
           const quote = q.quotes[s.symbol], row = h.shares[s.symbol];
           if (!s.name) s.name = nameOf(s.symbol);
