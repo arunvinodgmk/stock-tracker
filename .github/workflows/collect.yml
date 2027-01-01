@@ -1,0 +1,35 @@
+name: Collect prices and news
+on:
+  schedule:
+    # UTC. Market days: hourly from about 9:47 am to 4:47 pm IST, plus early morning news.
+    - cron: '17 2,4-11 * * 1-5'
+    - cron: '17 4 * * 0,6'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['collector/**', '.github/workflows/collect.yml']
+permissions:
+  contents: write
+concurrency:
+  group: collect
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the last collected data
+        run: |
+          mkdir out
+          if git fetch --depth 1 origin data; then git --work-tree=out checkout FETCH_HEAD -- . ; git reset -q; fi
+      - name: Collect
+        run: python3 collector/collect.py out
+      - name: Save to the data branch (always one commit, so the repository stays small)
+        run: |
+          cd out
+          git init -q -b data
+          git add -A
+          git -c user.name='price-collector' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q -m "Prices and news $(date -u +%FT%H:%MZ)"
+          git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

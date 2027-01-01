@@ -1,0 +1,144 @@
+"""Collects share prices, 2-year history and news for the stock tracker.
+
+Writes into the folder given as the first argument (kept between runs):
+  quotes.json   latest price and 2-year high of every share
+  history.json  daily closing prices for 2 years
+  news/<symbol>.json  recent headlines
+Share symbols and names come from shares.json. No personal data is used here.
+"""
+import datetime as dt, email.utils, json, os, pathlib, sys, time
+import urllib.error, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
+
+OUT = pathlib.Path(sys.argv[1])
+SHARES = json.loads((pathlib.Path(__file__).parent / 'shares.json').read_text(encoding='utf-8'))
+NOW = dt.datetime.now(dt.timezone.utc)
+UA = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'}
+
+
+def get(url, tries=3):
+    for n in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=25) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            err = e
+        except Exception as e:
+            err = e
+        time.sleep(3 * (n + 1))
+    print('failed', url[:110], err)
+    return None
+
+
+def load(name):
+    try:
+        return json.loads((OUT / name).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def store(name, data):
+    path = OUT / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+
+
+def age_hours(stamp):
+    return (NOW - dt.datetime.fromisoformat(stamp)).total_seconds() / 3600 if stamp else 1e9
+
+
+def day(ts):
+    return dt.datetime.fromtimestamp(ts + 19800, dt.timezone.utc).strftime('%Y-%m-%d')
+
+
+def collect_history(old):
+    """Daily closes, plus the highest traded price, for 2 years."""
+    rows = {}
+    for sym in SHARES:
+        raw = get(f'https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=2y&interval=1d')
+        try:
+            r = json.loads(raw)['chart']['result'][0]
+            q = r['indicators']['quote'][0]
+            closes = {day(t): round(c, 2) for t, c in zip(r['timestamp'], q['close']) if c is not None}
+            high = max([h for h in q['high'] if h is not None] + list(closes.values()))
+            rows[sym] = {'closes': closes, 'high': round(high, 2)}
+        except (TypeError, KeyError, IndexError, ValueError):
+            print('no history', sym)
+        time.sleep(0.15)
+    if len(rows) < len(SHARES) * 0.5:
+        print('too few histories, keeping the old file')
+        return old
+    dates = sorted({d for r in rows.values() for d in r['closes']})
+    at = {d: i for i, d in enumerate(dates)}
+    shares = {}
+    for sym, r in rows.items():
+        first = at[min(r['closes'])]
+        shares[sym] = {'from': first, 'high': r['high'], 'close': [r['closes'].get(d) for d in dates[first:]]}
+    return {'updated': NOW.isoformat(timespec='seconds'), 'dates': dates, 'shares': shares}
+
+
+def collect_quotes(old, history):
+    quotes = dict(old.get('quotes', {}))
+    syms, fresh = list(SHARES), 0
+    for i in range(0, len(syms), 20):
+        part = ','.join(urllib.parse.quote(s) for s in syms[i:i + 20])
+        raw = get(f'https://query1.finance.yahoo.com/v7/finance/spark?symbols={part}&range=1d&interval=1d')
+        try:
+            result = json.loads(raw)['spark']['result'] or []
+        except (TypeError, KeyError, ValueError):
+            continue
+        for item in result:
+            m = item['response'][0]['meta']
+            price = m.get('regularMarketPrice')
+            if not price:
+                continue
+            high = max(price, m.get('regularMarketDayHigh') or 0, history.get('shares', {}).get(item['symbol'], {}).get('high', 0),
+                       m.get('fiftyTwoWeekHigh') or 0)
+            quotes[item['symbol']] = {'price': round(price, 2), 'high': round(high, 2), 'time': m.get('regularMarketTime'),
+                                      'change': round(m.get('regularMarketChangePercent') or 0, 2)}
+            fresh += 1
+        time.sleep(0.3)
+    print('quotes', fresh, 'of', len(syms))
+    return {'updated': NOW.isoformat(timespec='seconds') if fresh else old.get('updated'), 'quotes': quotes}
+
+
+def collect_news():
+    done = 0
+    for sym, name in SHARES.items():
+        clean = name.split('(')[0].strip()
+        q = urllib.parse.quote(f'"{clean}" (share OR stock OR shares) when:30d')
+        raw = get(f'https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en', tries=2)
+        items = []
+        try:
+            for it in ET.fromstring(raw).iter('item'):
+                src = (it.findtext('source') or '').strip()
+                title = (it.findtext('title') or '').strip()
+                if src and title.endswith(' - ' + src):
+                    title = title[:-len(src) - 3]
+                when = email.utils.parsedate_to_datetime(it.findtext('pubDate'))
+                items.append({'title': title, 'source': src, 'time': when.isoformat(), 'link': it.findtext('link')})
+        except (TypeError, ValueError, ET.ParseError):
+            continue
+        items.sort(key=lambda x: x['time'], reverse=True)
+        store(f'news/{sym}.json', {'updated': NOW.isoformat(timespec='seconds'), 'items': items[:15]})
+        done += 1
+        time.sleep(0.4)
+    print('news', done, 'of', len(SHARES))
+    return done
+
+
+state = load('state.json')
+history = load('history.json')
+stale = age_hours(history.get('updated')) > 20 or (NOW.hour >= 10 and history.get('updated', '')[:13] < NOW.strftime('%Y-%m-%dT10'))
+if stale or set(SHARES) - set(history.get('shares', {})) - set(state.get('missing', [])):
+    history = collect_history(history)
+    state['missing'] = sorted(set(SHARES) - set(history.get('shares', {})))
+    store('history.json', history)
+store('quotes.json', collect_quotes(load('quotes.json'), history))
+if age_hours(state.get('news')) > 3.5 and collect_news() > len(SHARES) / 2:
+    state['news'] = NOW.isoformat(timespec='seconds')
+store('state.json', state)
+if not load('quotes.json').get('quotes'):
+    sys.exit('No prices were collected')
