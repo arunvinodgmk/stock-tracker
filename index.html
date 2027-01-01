@@ -117,6 +117,7 @@
     .news-item span { display: block; font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
     .news-more { display: inline-block; margin-top: 12px; color: var(--accent); font-size: 0.85rem; }
     .warn { color: var(--amber); font-weight: 400; }
+    .detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .close-btn { padding: 6px 12px; flex-shrink: 0; }
 
     @media (max-width: 1180px) {
@@ -224,11 +225,16 @@
           <h2 id="detailName"></h2>
           <div class="price-line" id="detailPrice"></div>
         </div>
-        <button id="closeDetail" type="button" class="secondary close-btn">✕ Close</button>
+        <div class="detail-actions">
+          <button id="excelBtn" type="button" class="secondary close-btn">↓ Download to Excel</button>
+          <button id="closeDetail" type="button" class="secondary close-btn">✕ Close</button>
+        </div>
       </div>
+      <div id="excelMsg" class="trade-msg" role="status" style="min-height:0;"></div>
       <div class="chart-box"><canvas id="priceChart"></canvas></div>
       <div id="stats" class="stats"></div>
       <div id="scorecard" class="scorecard"></div>
+      <div id="tradeMsg" class="trade-msg" role="status"></div>
       <div class="trade-forms">
         <form id="purchaseForm">
           <strong style="font-size:0.9rem;">Add purchase</strong>
@@ -245,7 +251,6 @@
           <button type="submit" class="sell">Save sale</button>
         </form>
       </div>
-      <div id="tradeMsg" class="trade-msg" role="status"></div>
       <h3>Your transactions</h3>
       <div id="tradeList"></div>
     </section>
@@ -445,6 +450,7 @@
       renderDetails();
       if (!changed) return;
       document.getElementById('tradeMsg').textContent = '';
+      document.getElementById('excelMsg').textContent = '';
       document.getElementById('purchaseForm').reset();
       document.getElementById('saleForm').reset();
       document.getElementById('buyDateInput').value = today();
@@ -568,6 +574,92 @@
       renderTable();
       renderDetails();
       await save();
+    }
+
+    // ---------- Download to Excel ----------
+    const ARCHIVE = 'https://raw.githubusercontent.com/arunvinodgmk/stock-tracker/main/archive/';
+
+    function loadExcelTool() {
+      if (window.XLSX) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+        s.onload = resolve;
+        s.onerror = () => { s.remove(); reject(new Error('Excel tool did not load')); };
+        document.head.appendChild(s);
+      });
+    }
+
+    // Days older than the tracker's own 2 years come from the permanent record on GitHub.
+    async function olderPrices(symbol, recent) {
+      const first = recent[0]?.date;
+      if (!first) return [];
+      const rows = [];
+      for (let y = 2025; y <= +first.slice(0, 4); y++) {
+        if (first <= `${y}-01-07`) break;
+        const res = await fetch(`${ARCHIVE}prices-${y}.csv`);
+        if (!res.ok) continue;
+        for (const line of (await res.text()).split('\n')) {
+          const [date, sym, close] = line.split(',');
+          if (sym === symbol && date <= first) rows.push({ date, price: +close });
+        }
+      }
+      // After a split the recent prices are restated, so bring the old ones to the same basis.
+      const same = rows.find(x => x.date === first);
+      const factor = same && same.price ? recent[0].price / same.price : 1;
+      return rows.filter(x => x.date < first).map(x => ({ date: x.date, price: +(x.price * factor).toFixed(2) }));
+    }
+
+    async function downloadExcel() {
+      const stock = stocks.find(s => s.symbol === selectedSymbol);
+      const btn = document.getElementById('excelBtn');
+      const msg = document.getElementById('excelMsg');
+      if (!stock) return;
+      msg.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'Preparing...';
+      try {
+        const recent = fullHistory.get(stock.symbol) || stock.history || [];
+        if (!recent.length) throw new Error('no prices');
+        const [older] = await Promise.all([olderPrices(stock.symbol, recent).catch(() => []), loadExcelTool()]);
+        const serial = (d) => Date.parse(d + 'T00:00:00Z') / 864e5 + 25569; // Excel's day number
+        const sheet = (rows, widths, formats) => {
+          const ws = XLSX.utils.aoa_to_sheet(rows);
+          ws['!cols'] = widths.map(wch => ({ wch }));
+          for (let r = 1; r < rows.length; r++) {
+            formats.forEach((z, c) => { const cell = ws[XLSX.utils.encode_cell({ r, c })]; if (z && cell?.t === 'n') cell.z = z; });
+          }
+          return ws;
+        };
+        const DATE = 'dd-mmm-yyyy', MONEY = '#,##0.00';
+        const wb = XLSX.utils.book_new();
+
+        const prices = [...older, ...recent].reverse().map(h => [serial(h.date), h.price]);
+        const ps = sheet([['Date', 'Closing price (Rs)'], ...prices], [14, 20], [DATE, MONEY]);
+        ps['!autofilter'] = { ref: `A1:B${prices.length + 1}` };
+        XLSX.utils.book_append_sheet(wb, ps, 'Prices');
+
+        const trades = [
+          ...(stock.purchases || []).map(p => ['Bought', p]), ...(stock.sales || []).map(p => ['Sold', p])
+        ].sort((a, b) => a[1].date.localeCompare(b[1].date)).map(([k, p]) => [k, serial(p.date), p.qty, p.price, +(p.qty * p.price).toFixed(2)]);
+        if (trades.length) {
+          XLSX.utils.book_append_sheet(wb, sheet([['Type', 'Date', 'Quantity', 'Price (Rs)', 'Amount (Rs)'], ...trades], [10, 14, 10, 14, 16], [null, DATE, '#,##0', MONEY, MONEY]), 'My transactions');
+        }
+
+        const pos = getPosition(stock);
+        const info = [['Share', stock.symbol], ['Company', stock.name || ''], ['Current price (Rs)', stock.currentPrice], ['2-year high (Rs)', stock.twoYearHigh || ''],
+          ['Quantity held', pos.qty], ['Average buy price (Rs)', +pos.avg.toFixed(2)], ['Downloaded on', today()], ['Source', 'Yahoo Finance prices. The newest row is the latest price, not always a final close.']];
+        XLSX.utils.book_append_sheet(wb, sheet([['Detail', 'Value'], ...info], [24, 40], [null, '#,##0.##']), 'Summary');
+
+        const file = `${stock.symbol.replace(/[^A-Za-z0-9]+/g, '-')}-prices.xlsx`;
+        XLSX.writeFile(wb, file);
+        msg.textContent = `Downloaded ${file} with ${prices.length} days of prices.`;
+      } catch (e) {
+        console.error(e);
+        msg.textContent = e.message === 'no prices' ? 'There are no prices for this share yet.' : 'The Excel file could not be made. Check your internet connection and try again.';
+      }
+      btn.disabled = false;
+      btn.textContent = '↓ Download to Excel';
     }
 
     // ---------- Scorecard ----------
@@ -1075,6 +1167,7 @@
       if (e.key === 'Escape') { listSearch.value = ''; renderTable(); }
       if (e.key === 'Enter') document.querySelector('#stockTableBody tr[tabindex]')?.click(); // open the first match
     });
+    document.getElementById('excelBtn').addEventListener('click', downloadExcel);
     document.getElementById('closeDetail').addEventListener('click', closeShare);
 
     function initGoogleDriveAuth() {
