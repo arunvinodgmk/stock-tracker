@@ -159,6 +159,11 @@ def collect_sizes(old, history):
 
     with ThreadPoolExecutor(4) as pool:
         done = sum(pool.map(one, SHARES))
+    # Known counts that Yahoo does not have yet. Used only until results from a later date arrive.
+    known = json.loads((pathlib.Path(__file__).parent / 'share_counts.json').read_text(encoding='utf-8'))
+    for sym, (count, when) in known.items():
+        if sym not in sizes or sizes[sym][1] < when:
+            sizes[sym] = [count, when]
     print('share counts', done, 'of', len(SHARES))
     if done > len(SHARES) / 2:
         store('sizes.json', {'updated': NOW.isoformat(timespec='seconds'), 'shares': sizes})
@@ -232,7 +237,7 @@ if stale or set(SHARES) - set(history.get('shares', {})) - set(state.get('missin
     history = collect_history(history)
     state['missing'] = sorted(set(SHARES) - set(history.get('shares', {})))
     store('history.json', history)
-if age_hours(load('sizes.json').get('updated')) > 20:
+if age_hours(load('sizes.json').get('updated')) > 20 or set(SHARES) - set(load('sizes.json').get('shares', {})):
     collect_sizes(load('sizes.json'), history)
 store('quotes.json', collect_quotes(load('quotes.json'), history))
 if age_hours(state.get('news')) > 3.5 and collect_news() > len(SHARES) / 2:
