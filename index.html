@@ -40,8 +40,10 @@
 
     .table-wrap {
       background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-      overflow-x: auto; margin-bottom: 24px;
+      overflow: auto; max-height: 60vh; margin-bottom: 24px;
     }
+    .table-wrap thead th { position: sticky; top: 0; background: var(--card); z-index: 1; }
+    .stock-name { font-size: 0.76rem; color: var(--muted); font-weight: 400; }
     table { width: 100%; border-collapse: collapse; min-width: 780px; }
     th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); }
     th { font-size: 0.76rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.04em; }
@@ -95,6 +97,7 @@
       <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
         <span id="lastSyncBadge" class="badge">0 Shares Tracked</span>
         <button id="driveLoginBtn" type="button" class="secondary">Sign in with Google Drive</button>
+        <button id="addListBtn" type="button" style="display:none;"></button>
         <button id="refreshAllBtn" type="button" class="secondary">↻ Update All Prices</button>
       </div>
     </header>
@@ -119,7 +122,7 @@
     <div id="statusMsg" class="status-msg"></div>
     <div id="driveWarning" class="status-msg" role="alert" style="min-height:0;"></div>
 
-    <div class="table-wrap">
+    <div class="table-wrap" id="tableWrap">
       <table>
         <thead>
           <tr>
@@ -180,34 +183,72 @@
     const setStatus = (msg) => document.getElementById('statusMsg').textContent = msg;
     const fmtINR = (n) => '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+    function saveLocal() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(stocks));
+      } catch (e) {
+        console.error(e);
+        document.getElementById('driveWarning').textContent = 'This browser could not save your list. Please sign in with Google Drive so it is not lost.';
+      }
+    }
+
     async function save() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(stocks));
+      saveLocal();
       if (driveReady) {
         try { await saveToDrive(); } catch (e) { driveFailed(e); }
       }
     }
 
+    let goodProxy = 0; // the proxy that worked last is tried first
+
+    async function fetchYahoo(yahooUrl, isValid, timeout = 20000) {
+      const target = encodeURIComponent(yahooUrl);
+      const proxies = [
+        `https://api.allorigins.win/raw?url=${target}`,
+        `https://corsproxy.io/?url=${target}`,
+        `https://api.codetabs.com/v1/proxy?quest=${target}`
+      ];
+      const first = goodProxy;
+      for (let k = 0; k < proxies.length; k++) {
+        const i = (first + k) % proxies.length;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeout);
+        try {
+          const res = await fetch(proxies[i], { signal: ctrl.signal });
+          const data = res.ok ? await res.json() : null;
+          if (isValid(data)) { goodProxy = i; return data; }
+        } catch (e) { /* try next proxy */ } finally { clearTimeout(timer); }
+      }
+      return null;
+    }
+
+    // Up to 20 shares in one request. Returns { symbol: fresh data }, or null if no proxy answered.
+    async function fetchBatch(symbols) {
+      const list = symbols.map(encodeURIComponent).join(',');
+      const data = await fetchYahoo(`https://query1.finance.yahoo.com/v7/finance/spark?symbols=${list}&range=1y&interval=1d`,
+        d => Array.isArray(d?.spark?.result));
+      if (!data) return null;
+      const out = {};
+      for (const item of data.spark.result) {
+        const r = item.response?.[0];
+        const closes = r?.indicators?.quote?.[0]?.close || [];
+        const history = [];
+        (r?.timestamp || []).forEach((ts, i) => {
+          if (closes[i] != null) history.push({ date: new Date(ts * 1000).toISOString().split('T')[0], price: +closes[i].toFixed(2) });
+        });
+        if (!history.length) continue;
+        const currentPrice = +(r.meta?.regularMarketPrice || history[history.length - 1].price).toFixed(2);
+        const oneYearHigh = +Math.max(r.meta?.fiftyTwoWeekHigh || 0, currentPrice, ...history.map(h => h.price)).toFixed(2);
+        out[item.symbol] = { currentPrice, oneYearHigh, history };
+        const name = r.meta?.longName || r.meta?.shortName;
+        if (name) out[item.symbol].name = name;
+      }
+      return out;
+    }
+
     async function fetchStockHistory(ticker) {
   const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=1y&interval=1d`;
-  const proxies = [
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`,
-    `https://corsproxy.io/?url=${encodeURIComponent(yahooUrl)}`,
-    `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(yahooUrl)}`
-  ];
-
-  let data = null;
-  for (const proxyUrl of proxies) {
-    try {
-      const res = await fetch(proxyUrl);
-      if (res.ok) {
-        data = await res.json();
-        if (data?.chart?.result?.[0]) break;
-      }
-    } catch (e) {
-      // try next proxy
-    }
-  }
-
+  const data = await fetchYahoo(yahooUrl, d => d?.chart?.result?.[0]);
   const result = data?.chart?.result?.[0];
   if (!result) throw new Error(`Could not fetch "${ticker}" right now.`);
 
@@ -242,6 +283,9 @@
 
     function renderTable() {
       const tbody = document.getElementById('stockTableBody');
+      const wrap = document.getElementById('tableWrap');
+      const scrollTop = wrap.scrollTop;
+      updateAddListButton();
       tbody.innerHTML = '';
       document.getElementById('lastSyncBadge').textContent = `${stocks.length} Share${stocks.length === 1 ? '' : 's'} Tracked`;
 
@@ -251,7 +295,7 @@
         return;
       }
 
-      stocks.sort((a, b) => getFallPct(b) - getFallPct(a));
+      stocks.sort((a, b) => (b.oneYearHigh ? 1 : 0) - (a.oneYearHigh ? 1 : 0) || getFallPct(b) - getFallPct(a));
       stocks.forEach((s, idx) => {
         const fallPct = getFallPct(s);
         const totalQty = getTotalQty(s);
@@ -265,16 +309,18 @@
         };
         tr.innerHTML = `
           <td><strong>#${idx + 1}</strong></td>
-          <td><strong>${s.symbol}</strong></td>
+          <td><strong>${s.symbol}</strong><div class="stock-name"></div></td>
           <td>${s.dateAdded}</td>
-          <td><strong>${fmtINR(s.currentPrice)}</strong></td>
-          <td>${fmtINR(s.oneYearHigh)}</td>
-          <td class="${fallPct > 0 ? 'fall' : 'gain'}">-${fallPct.toFixed(2)}%</td>
+          <td><strong>${s.currentPrice ? fmtINR(s.currentPrice) : 'Waiting...'}</strong></td>
+          <td>${s.oneYearHigh ? fmtINR(s.oneYearHigh) : '–'}</td>
+          <td class="${!s.oneYearHigh ? '' : fallPct > 0 ? 'fall' : 'gain'}">${!s.oneYearHigh ? '–' : (fallPct > 0 ? '-' : '') + fallPct.toFixed(2) + '%'}</td>
           <td><strong>${totalQty}</strong></td>
           <td><button class="danger" onclick="removeStock('${s.symbol}')">Remove</button></td>
         `;
+        tr.cells[1].querySelector('.stock-name').textContent = s.name || '';
         tbody.appendChild(tr);
       });
+      wrap.scrollTop = scrollTop;
     }
 
     function renderDetails() {
@@ -283,7 +329,7 @@
       if (!stock) { section.style.display = 'none'; return; }
       section.style.display = 'grid';
 
-      document.getElementById('chartTitle').textContent = `${stock.symbol} — 1-Year History (${fmtINR(stock.currentPrice)})`;
+      document.getElementById('chartTitle').textContent = `${stock.symbol} — 1-Year History (${stock.currentPrice ? fmtINR(stock.currentPrice) : 'waiting for price'})`;
       const ctx = document.getElementById('priceChart').getContext('2d');
       if (chart) chart.destroy();
       chart = new Chart(ctx, {
@@ -333,20 +379,297 @@
       }
     }
 
+    let refreshing = false, refreshAgain = false;
+
     async function refreshAllStocks() {
       if (!stocks.length) return;
-      setStatus('Updating Indian stock prices & 1-year history...');
-      for (const s of stocks) {
-        try {
-          const fresh = await fetchStockHistory(s.symbol);
-          Object.assign(s, fresh, { lastUpdated: new Date().toISOString().split('T')[0] });
-        } catch (err) { console.error(s.symbol, err); }
+      if (refreshing) { refreshAgain = true; return; }
+      refreshing = true;
+      do {
+        refreshAgain = false;
+        const queue = [...stocks].sort((a, b) => (a.currentPrice ? 1 : 0) - (b.currentPrice ? 1 : 0)); // new shares first
+        const failed = [];
+        for (let i = 0; i < queue.length; i += 20) {
+          setStatus(`Updating prices: ${i} of ${queue.length} done...`);
+          const group = queue.slice(i, i + 20);
+          const fresh = await fetchBatch(group.map(s => s.symbol));
+          for (const s of group) {
+            let data = fresh?.[s.symbol];
+            if (fresh && !data) data = await fetchStockHistory(s.symbol).catch(() => null);
+            if (data) Object.assign(s, data, { lastUpdated: new Date().toISOString().split('T')[0] });
+            else failed.push(s.symbol);
+          }
+          saveLocal();
+          renderTable();
+          if (group.some(s => s.symbol === selectedSymbol)) renderDetails();
+        }
+        await save();
+        if (!failed.length) {
+          setStatus(`All ${queue.length} shares updated.`);
+          const done = document.getElementById('statusMsg').textContent;
+          setTimeout(() => { if (document.getElementById('statusMsg').textContent === done) setStatus(''); }, 3000);
+        } else {
+          const names = failed.slice(0, 5).join(', ') + (failed.length > 5 ? ` and ${failed.length - 5} more` : '');
+          setStatus(`${queue.length - failed.length} of ${queue.length} shares updated. Could not get prices for ${names}. Press "Update All Prices" to try again.`);
+        }
+      } while (refreshAgain);
+      refreshing = false;
+    }
+
+    // ---------- My NSE + BSE list (one entry per company) ----------
+    const MY_LIST = [
+      ["RELIANCE", "Reliance Industries"],
+      ["JPL", "Jio Platforms"],
+      ["BHARTIARTL", "Bharti Airtel"],
+      ["HDFCBANK", "HDFC Bank"],
+      ["ICICIBANK", "ICICI Bank"],
+      ["SBIN", "State Bank of India"],
+      ["TCS", "Tata Consultancy Services"],
+      ["BAJFINANCE", "Bajaj Finance"],
+      ["LT", "Larsen & Toubro"],
+      ["LICI", "Life Insurance Corporation of India"],
+      ["HINDUNILVR", "Hindustan Unilever"],
+      ["NSE.BO", "National Stock Exchange of India"],
+      ["INFY", "Infosys"],
+      ["SUNPHARMA", "Sun Pharmaceutical Industries"],
+      ["KOTAKBANK", "Kotak Mahindra Bank"],
+      ["TITAN", "Titan Company"],
+      ["ADANIPORTS", "Adani Ports and Special Economic Zone"],
+      ["MARUTI", "Maruti Suzuki India"],
+      ["ADANIPOWER", "Adani Power"],
+      ["AXISBANK", "Axis Bank"],
+      ["M&M", "Mahindra & Mahindra"],
+      ["ADANIENT", "Adani Enterprises"],
+      ["ITC", "ITC"],
+      ["HCLTECH", "HCL Technologies"],
+      ["ULTRACEMCO", "UltraTech Cement"],
+      ["NTPC", "NTPC"],
+      ["HAL", "Hindustan Aeronautics"],
+      ["JSWSTEEL", "JSW Steel"],
+      ["ETERNAL", "Eternal Limited (Zomato)"],
+      ["BAJAJ-AUTO", "Bajaj Auto"],
+      ["ONGC", "Oil and Natural Gas Corporation"],
+      ["BAJAJFINSV", "Bajaj Finserv"],
+      ["BEL", "Bharat Electronics"],
+      ["NESTLEIND", "Nestle India"],
+      ["COALINDIA", "Coal India"],
+      ["POWERGRID", "Power Grid Corporation of India"],
+      ["DMART", "Avenue Supermarts"],
+      ["ASIANPAINT", "Asian Paints"],
+      ["SHRIRAMFIN", "Shriram Finance"],
+      ["HINDZINC", "Hindustan Zinc"],
+      ["TATASTEEL", "Tata Steel"],
+      ["DIVISLAB", "Divi's Laboratories"],
+      ["ADANIGREEN", "Adani Green Energy"],
+      ["HINDALCO", "Hindalco Industries"],
+      ["GRASIM", "Grasim Industries"],
+      ["EICHERMOT", "Eicher Motors"],
+      ["INDIGO", "InterGlobe Aviation"],
+      ["IOC", "Indian Oil Corporation"],
+      ["TVSMOTOR", "TVS Motor Company"],
+      ["WIPRO", "Wipro"],
+      ["ADANIENSOL", "Adani Energy Solutions"],
+      ["SBILIFE", "SBI Life Insurance Company"],
+      ["TORNTPHARM", "Torrent Pharmaceuticals"],
+      ["SOLARINDS", "Solar Industries India"],
+      ["HYUNDAI", "Hyundai Motor India"],
+      ["DLF", "DLF"],
+      ["MOTHERSON", "Samvardhana Motherson International"],
+      ["VAML", "Vedanta Aluminium Metal"],
+      ["PIDILITIND", "Pidilite Industries"],
+      ["TRENT", "Trent"],
+      ["TMCV", "Tata Motors"],
+      ["TECHM", "Tech Mahindra"],
+      ["JIOFIN", "Jio Financial Services"],
+      ["ICICIAMC", "ICICI Prudential Asset Management Company"],
+      ["VBL", "Varun Beverages"],
+      ["ABB", "ABB India"],
+      ["CHOLAFIN", "Cholamandalam Investment and Finance Company"],
+      ["TATACAP", "Tata Capital"],
+      ["IDEA", "Vodafone Idea"],
+      ["BHEL", "Bharat Heavy Electricals"],
+      ["POWERINDIA", "Hitachi Energy India"],
+      ["CUMMINSIND", "Cummins India"],
+      ["CGPOWER", "CG Power and Industrial Solutions"],
+      ["UNIONBANK", "Union Bank of India"],
+      ["PNB", "Punjab National Bank"],
+      ["BPCL", "Bharat Petroleum Corporation"],
+      ["BOSCHLTD", "Bosch"],
+      ["SIEMENS", "Siemens"],
+      ["POLYCAB", "Polycab India"],
+      ["BANKBARODA", "Bank of Baroda"],
+      ["GROWW", "Billionbrains Garage Ventures"],
+      ["LTM", "LTM"],
+      ["APOLLOHOSP", "Apollo Hospitals Enterprise"],
+      ["BRITANNIA", "Britannia Industries"],
+      ["PFC", "Power Finance Corporation"],
+      ["BAJAJHLDNG", "Bajaj Holdings & Investment"],
+      ["HDFCLIFE", "HDFC Life Insurance Company"],
+      ["TATAPOWER", "Tata Power Co."],
+      ["ENRIN", "Siemens Energy India"],
+      ["TMPV", "Tata Motors Passenger Vehicles"],
+      ["INDIANB", "Indian Bank"],
+      ["MUTHOOTFIN", "Muthoot Finance"],
+      ["CANBK", "Canara Bank"],
+      ["GAIL", "GAIL (India)"],
+      ["ZYDUSLIFE", "Zydus Lifesciences"],
+      ["CIPLA", "Cipla"],
+      ["GVT&D", "GE Vernova T&D India"],
+      ["JINDALSTEL", "Jindal Steel"],
+      ["LODHA", "Lodha Developers"],
+      ["ABCAPITAL", "Aditya Birla Capital"],
+      ["BANKINDIA", "Bank of India"],
+      ["FEDERALBNK", "Federal Bank"],
+      ["HDFCAMC", "HDFC Asset Management Company"],
+      ["ICICIGI", "ICICI Lombard General Insurance Company"],
+      ["IDBI", "IDBI Bank"],
+      ["IOB", "Indian Overseas Bank"],
+      ["IRFC", "Indian Railway Finance Corp (IRFC)"],
+      ["INDUSINDBK", "IndusInd Bank"],
+      ["LICHSGFIN", "LIC Housing Finance"],
+      ["M&MFIN", "Mahindra & Mahindra Financial Services"],
+      ["MFSL", "Max Financial Services"],
+      ["APOLLOTYRE", "Apollo Tyres"],
+      ["ASHOKLEY", "Ashok Leyland"],
+      ["BHARATFORG", "Bharat Forge"],
+      ["ESCORTS", "Escorts Kubota"],
+      ["EXIDEIND", "Exide Industries"],
+      ["HEROMOTOCO", "Hero MotoCorp"],
+      ["MRF", "MRF"],
+      ["NAUKRI", "Info Edge (India)"],
+      ["MPHASIS", "Mphasis"],
+      ["HINDPETRO", "Hindustan Petroleum Corporation"],
+      ["IGL", "Indraprastha Gas"],
+      ["JSWENERGY", "JSW Energy"],
+      ["MRPL", "Mangalore Refinery and Petrochemicals"],
+      ["NLCINDIA", "NLC India"],
+      ["DIXON", "Dixon Technologies (India)"],
+      ["HAVELLS", "Havells India"],
+      ["AUROPHARMA", "Aurobindo Pharma"],
+      ["BIOCON", "Biocon"],
+      ["DRREDDY", "Dr. Reddy's Laboratories"],
+      ["GLENMARK", "Glenmark Pharmaceuticals"],
+      ["LUPIN", "Lupin"],
+      ["MAXHEALTH", "Max Healthcare Institute"],
+      ["ACC", "ACC"],
+      ["AMBUJACEM", "Ambuja Cements"],
+      ["CONCOR", "Container Corporation of India"],
+      ["GMRAIRPORT", "GMR Airports"],
+      ["IRB", "IRB Infrastructure Developers"],
+      ["SAIL", "Steel Authority of India"],
+      ["COLPAL", "Colgate-Palmolive (India)"],
+      ["DABUR", "Dabur India"],
+      ["GODREJCP", "Godrej Consumer Products"],
+      ["GODREJPROP", "Godrej Properties"],
+      ["INDHOTEL", "Indian Hotels Company"],
+      ["JUBLFOOD", "Jubilant FoodWorks"],
+      ["MARICO", "Marico"],
+      ["OBEROIRLTY", "Oberoi Realty"],
+      ["TATACONSUM", "Tata Consumer Products"],
+      ["BSE", "BSE"],
+      ["MCX", "Multi Commodity Exchange of India"],
+      ["360ONE", "360 ONE WAM"],
+      ["AADHARHFC", "Aadhar Housing Finance"],
+      ["VEDL", "Vedanta"],
+      ["WAAREEENER", "Waaree Energies"],
+      ["NATIONALUM", "National Aluminium Company"],
+      ["HINDCOPPER", "Hindustan Copper"],
+      ["ATGL", "Adani Total Gas"],
+      ["ABBOTINDIA", "Abbott India"],
+      ["PAGEIND", "Page Industries"],
+      ["PATANJALI", "Patanjali Foods"],
+      ["IRCTC", "IRCTC"],
+      ["APARINDS", "Apar Industries"],
+      ["KEI", "KEI Industries"],
+      ["ACE", "Action Construction Equipment"],
+      ["OFSS", "Oracle Financial Services Software"],
+      ["LENSKART", "Lenskart Solutions"],
+      ["LGEINDIA", "LG Electronics India"],
+      ["LAURUSLABS", "Laurus Labs"],
+      ["SBIFUNDS", "SBI Funds Management"],
+      ["MANKIND", "Mankind Pharma"],
+      ["PAYTM", "One 97 Communications"],
+      ["MEESHO", "Meesho"],
+      ["UNITDSPR", "United Spirits"],
+      ["INDUSTOWER", "Indus Towers"],
+      ["LLOYDSME", "Lloyds Metals And Energy"],
+      ["NYKAA", "FSN E-Commerce Ventures"],
+      ["MANIPALHOS", "Manipal Health Enterprises"],
+      ["PERSISTENT", "Persistent Systems"],
+      ["MAHACOAL", "Mahanadi Coalfields"],
+      ["SHREECEM", "Shree Cement"],
+      ["MAZDOCK", "Mazagon Dock Shipbuilders"],
+      ["COFORGE", "COFORGE"],
+      ["RECLTD", "REC"],
+      ["JSWINFRA", "JSW Infrastructure"],
+      ["BHARTIHEXA", "Bharti Hexacom"],
+      ["NHPC", "NHPC"],
+      ["AUBANK", "AU Small Finance Bank"],
+      ["SRF", "SRF"],
+      ["NTPCGREEN", "NTPC Green Energy"],
+      ["PHOENIXLTD", "The Phoenix Mills"],
+      ["OIL", "Oil India"],
+      ["LTF", "L&T Finance"],
+      ["UNOMINDA", "UNO Minda"],
+      ["IDFCFIRSTB", "IDFC First Bank"],
+      ["NAM-INDIA", "Nippon Life India Asset Management"],
+      ["PRESTIGE", "Prestige Estates Projects"],
+      ["BAJAJHFL", "Bajaj Housing Finance"],
+      ["ICICILIFE", "ICICI Life Insurance"],
+      ["NMDC", "NMDC"],
+      ["MAHABANK", "Bank of Maharashtra"],
+      ["FORTIS", "Fortis Healthcare"],
+      ["SWIGGY", "Swiggy"],
+      ["YESBANK", "Yes Bank"],
+      ["POLICYBZR", "PB Fintech"],
+      ["ATHERENERG", "Ather Energy"],
+      ["MOTILALOFS", "Motilal Oswal Financial Services"],
+      ["TORNTPOWER", "Torrent Power"],
+      ["ALKEM", "Alkem Laboratories"],
+      ["KALYANKJIL", "Kalyan Jewellers India"],
+      ["SCHAEFFLER", "Schaeffler India"],
+      ["GICRE", "General Insurance Corporation of India"],
+      ["ASTERDM", "Aster DM Quality Care"],
+      ["JSL", "Jindal Stainless"],
+      ["RADICO", "Radico Khaitan"],
+      ["WELCORP", "Welspun Corp"],
+      ["SUZLON", "Suzlon Energy"],
+      ["INDOMIM", "INDO-MIM"],
+      ["RBLBANK", "RBL Bank"],
+      ["COROMANDEL", "Coromandel International"],
+      ["SBICARD", "SBI Cards and Payment Services"],
+      ["BERGEPAINT", "Berger Paints India"],
+      ["LINDEINDIA", "Linde India"],
+      ["APLAPOLLO", "APL Apollo Tubes"],
+      ["SONACOMS", "Sona BLW Precision Forgings"]
+    ];
+
+    const baseOf = (symbol) => symbol.replace(/\.(NS|BO)$/, '');
+
+    function missingFromList() {
+      const have = new Set(stocks.map(s => baseOf(s.symbol)));
+      return MY_LIST.filter(([sym]) => !have.has(baseOf(sym)));
+    }
+
+    function updateAddListButton() {
+      const n = missingFromList().length;
+      const btn = document.getElementById('addListBtn');
+      btn.style.display = n ? '' : 'none';
+      btn.textContent = `+ Add my NSE & BSE list (${n})`;
+    }
+
+    async function addMyList() {
+      const missing = missingFromList();
+      if (!missing.length || !confirm(`Add ${missing.length} shares to your list? Your existing shares and purchases will not change.`)) return;
+      const today = new Date().toISOString().split('T')[0];
+      for (const [sym, name] of missing) {
+        stocks.push({ symbol: /\.BO$/.test(sym) ? sym : sym + '.NS', name, dateAdded: today, currentPrice: 0, oneYearHigh: 0, history: [], purchases: [] });
       }
-      await save();
+      if (!selectedSymbol) selectedSymbol = stocks[0].symbol;
       renderTable();
       renderDetails();
-      setStatus('All stocks updated.');
-      setTimeout(() => setStatus(''), 3000);
+      await save();
+      await refreshAllStocks();
     }
 
     document.getElementById('addForm').addEventListener('submit', async (e) => {
@@ -483,7 +806,7 @@
       const metadata = { name: DRIVE_FILE_NAME, mimeType: 'application/json' };
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-      form.append('file', new Blob([JSON.stringify(stocks, null, 2)], { type: 'application/json' }));
+      form.append('file', new Blob([JSON.stringify(stocks)], { type: 'application/json' }));
       const url = driveFileId
         ? `https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=multipart`
         : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
@@ -578,7 +901,7 @@
       ["UNITDSPR", "United Spirits"],
       ["SBILIFE", "SBI Life Insurance"],
       ["HDFCLIFE", "HDFC Life Insurance"],
-      ["ICICIPRULI", "ICICI Prudential Life"],
+      ["ICICILIFE", "ICICI Life Insurance"],
       ["ICICIGI", "ICICI Lombard General Insurance"],
       ["LICI", "Life Insurance Corporation (LIC)"],
       ["HDFCAMC", "HDFC Asset Management"],
@@ -682,11 +1005,14 @@
       ["ZEEL", "Zee Entertainment"],
       ["VENKEYS", "Venky's India"]
     ];
+    for (const [sym, name] of MY_LIST) {
+      if (!sym.includes('.') && !POPULAR.some(p => p[0] === sym)) POPULAR.push([sym, name]);
+    }
     const symbolInput = document.getElementById('symbolInput');
     const exchangeSelect = document.getElementById('exchangeSelect');
     const suggestBox = document.getElementById('suggestBox');
     const searchCache = new Map();
-    let suggestions = [], activeIdx = -1, searchTimer = null, searchSeq = 0, goodProxy = 0;
+    let suggestions = [], activeIdx = -1, searchTimer = null, searchSeq = 0;
 
     function localMatches(q) {
       const score = ([sym, name]) => {
@@ -702,29 +1028,14 @@
 
     async function liveMatches(q) {
       if (searchCache.has(q)) return searchCache.get(q);
-      const target = encodeURIComponent(`https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=20&newsCount=0&region=IN&lang=en-IN`);
-      const proxies = [
-        `https://api.allorigins.win/raw?url=${target}`,
-        `https://corsproxy.io/?url=${target}`,
-        `https://api.codetabs.com/v1/proxy?quest=${target}`
-      ];
-      for (let k = 0; k < proxies.length; k++) {
-        const i = (goodProxy + k) % proxies.length;
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 5000);
-        try {
-          const res = await fetch(proxies[i], { signal: ctrl.signal });
-          const data = res.ok ? await res.json() : null;
-          if (!Array.isArray(data?.quotes)) continue;
-          goodProxy = i;
-          const found = data.quotes.filter(x => /\.(NS|BO)$/.test(x.symbol || '')).map(x => ({
-            base: x.symbol.slice(0, -3), ext: x.symbol.slice(-3), name: x.longname || x.shortname || ''
-          }));
-          searchCache.set(q, found);
-          return found;
-        } catch (e) { /* try next proxy */ } finally { clearTimeout(timer); }
-      }
-      return null;
+      const data = await fetchYahoo(`https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=20&newsCount=0&region=IN&lang=en-IN`,
+        d => Array.isArray(d?.quotes), 5000);
+      if (!data) return null;
+      const found = data.quotes.filter(x => /\.(NS|BO)$/.test(x.symbol || '')).map(x => ({
+        base: x.symbol.slice(0, -3), ext: x.symbol.slice(-3), name: x.longname || x.shortname || ''
+      }));
+      searchCache.set(q, found);
+      return found;
     }
 
     function hideSuggestions() {
@@ -821,6 +1132,7 @@
 
     document.getElementById('driveLoginBtn').addEventListener('click', signInDrive);
     document.getElementById('refreshAllBtn').addEventListener('click', refreshAllStocks);
+    document.getElementById('addListBtn').addEventListener('click', addMyList);
     document.getElementById('buyDateInput').valueAsDate = new Date();
 
     renderTable();
