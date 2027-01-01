@@ -70,6 +70,18 @@
       background: var(--bg); border: 1px dashed var(--border); border-radius: 8px;
       padding: 16px; text-align: center; color: var(--muted); margin-bottom: 14px;
     }
+    .suggest-wrap { position: relative; }
+    .suggest-wrap input { width: 100%; }
+    .suggest-box {
+      position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 50; display: none;
+      background: var(--card); border: 1px solid var(--accent); border-radius: 8px;
+      max-height: 320px; overflow-y: auto; box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+    }
+    .suggest-item { padding: 10px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .suggest-item:hover, .suggest-item.active { background: rgba(56, 189, 248, 0.18); }
+    .suggest-name { font-size: 0.8rem; color: var(--muted); }
+    .suggest-exch { font-size: 0.72rem; color: var(--accent); flex-shrink: 0; }
+    .suggest-note { padding: 9px 12px; font-size: 0.8rem; color: var(--muted); }
     .status-msg { font-size: 0.82rem; color: var(--amber); margin-top: 6px; min-height: 18px; }
   </style>
 </head>
@@ -89,8 +101,11 @@
 
     <form id="addForm" class="controls">
       <div class="field" style="flex: 2;">
-        <label>Indian Stock Symbol (e.g., RELIANCE, TCS, INFY, HDFCBANK)</label>
-        <input id="symbolInput" placeholder="e.g. TCS or HDFCBANK" required />
+        <label for="symbolInput">Search share by company name or symbol</label>
+        <div class="suggest-wrap">
+          <input id="symbolInput" placeholder="Type a name, e.g. Tata or HDFC" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestBox" required />
+          <div id="suggestBox" class="suggest-box" role="listbox"></div>
+        </div>
       </div>
       <div class="field" style="max-width: 140px;">
         <label>Exchange</label>
@@ -102,6 +117,7 @@
       <button type="submit">+ Add Share to Track</button>
     </form>
     <div id="statusMsg" class="status-msg"></div>
+    <div id="driveWarning" class="status-msg" role="alert" style="min-height:0;"></div>
 
     <div class="table-wrap">
       <table>
@@ -158,6 +174,7 @@
     let chart = null;
     let driveAccessToken = null;
     let driveFileId = null;
+    let driveReady = false; // true only after the Drive copy has been read and merged
     let tokenClient = null;
 
     const setStatus = (msg) => document.getElementById('statusMsg').textContent = msg;
@@ -165,8 +182,8 @@
 
     async function save() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stocks));
-      if (driveAccessToken) {
-        try { await saveToDrive(); } catch (e) { console.error(e); }
+      if (driveReady) {
+        try { await saveToDrive(); } catch (e) { driveFailed(e); }
       }
     }
 
@@ -397,7 +414,8 @@
           driveAccessToken = resp.access_token;
           document.getElementById('driveLoginBtn').textContent = 'Drive Connected';
           setStatus('Signed in. Syncing with Google Drive...');
-          await loadFromDrive();
+          driveReady = false;
+          try { await loadFromDrive(); } catch (e) { driveFailed(e); }
         }
       });
     }
@@ -407,35 +425,61 @@
       if (tokenClient) tokenClient.requestAccessToken({ prompt: driveAccessToken ? '' : 'consent' });
     }
 
+    // Drive problem: keep everything in this browser and ask for a fresh sign-in.
+    function driveFailed(err) {
+      console.error(err);
+      driveReady = false;
+      driveAccessToken = null;
+      document.getElementById('driveLoginBtn').textContent = 'Sign in with Google Drive again';
+      document.getElementById('driveWarning').textContent = ('Not saved to Google Drive. Your data is safe in this browser. Please sign in again.');
+    }
+
+    async function driveFetch(url, options = {}) {
+      const res = await fetch(url, { ...options, headers: { Authorization: `Bearer ${driveAccessToken}` } });
+      if (!res.ok) throw new Error('Google Drive error ' + res.status);
+      return res.json();
+    }
+
     async function findDriveFile() {
       const q = encodeURIComponent(`name='${DRIVE_FILE_NAME}' and trashed=false`);
-      const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
-        headers: { Authorization: `Bearer ${driveAccessToken}` }
-      });
-      const data = await res.json();
+      const data = await driveFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
       return data.files?.[0]?.id || null;
+    }
+
+    // Combine the Drive list into this browser's list. Nothing is dropped from either side.
+    function mergeStocks(cloudStocks) {
+      const key = (p) => `${p.date}|${p.price}|${p.qty}`;
+      for (const c of cloudStocks) {
+        const mine = stocks.find(s => s.symbol === c.symbol);
+        if (!mine) { stocks.push(c); continue; }
+        const merged = [...(c.purchases || [])];
+        const unmatched = merged.map(key);
+        for (const p of mine.purchases || []) {
+          const i = unmatched.indexOf(key(p));
+          if (i >= 0) unmatched.splice(i, 1); else merged.push(p);
+        }
+        const dateAdded = [mine.dateAdded, c.dateAdded].filter(Boolean).sort()[0];
+        const newer = (c.lastUpdated || '') > (mine.lastUpdated || '') ? c : mine;
+        Object.assign(mine, c, newer, { dateAdded, purchases: merged });
+      }
     }
 
     async function loadFromDrive() {
       driveFileId = await findDriveFile();
-      if (!driveFileId) return saveToDrive();
-      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`, {
-        headers: { Authorization: `Bearer ${driveAccessToken}` }
-      });
-      if (!res.ok) return;
-      const cloudStocks = await res.json();
-      if (Array.isArray(cloudStocks)) {
-        stocks = cloudStocks;
-        selectedSymbol = stocks[0]?.symbol || null;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(stocks));
-        renderTable();
-        renderDetails();
-        setStatus('Loaded watchlist from Google Drive.');
+      if (driveFileId) {
+        const cloudStocks = await driveFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`);
+        if (!Array.isArray(cloudStocks)) throw new Error('Unexpected Drive file content');
+        mergeStocks(cloudStocks);
       }
+      if (!stocks.some(s => s.symbol === selectedSymbol)) selectedSymbol = stocks[0]?.symbol || null;
+      driveReady = true;
+      document.getElementById('driveWarning').textContent = '';
+      renderTable();
+      renderDetails();
+      await save();
     }
 
     async function saveToDrive() {
-      if (!driveAccessToken) return;
       const metadata = { name: DRIVE_FILE_NAME, mimeType: 'application/json' };
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
@@ -443,15 +487,337 @@
       const url = driveFileId
         ? `https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=multipart`
         : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
-      const res = await fetch(url, {
-        method: driveFileId ? 'PATCH' : 'POST',
-        headers: { Authorization: `Bearer ${driveAccessToken}` },
-        body: form
-      });
-      const saved = await res.json();
+      const saved = await driveFetch(url, { method: driveFileId ? 'PATCH' : 'POST', body: form });
       if (saved.id) driveFileId = saved.id;
       setStatus('Saved to Google Drive.');
     }
+
+    // ---------- Search suggestions ----------
+    // Popular shares show instantly; every other share comes from Yahoo's live search.
+    const POPULAR = [
+      ["RELIANCE", "Reliance Industries"],
+      ["TCS", "Tata Consultancy Services"],
+      ["HDFCBANK", "HDFC Bank"],
+      ["ICICIBANK", "ICICI Bank"],
+      ["INFY", "Infosys"],
+      ["SBIN", "State Bank of India (SBI)"],
+      ["BHARTIARTL", "Bharti Airtel"],
+      ["ITC", "ITC Limited"],
+      ["HINDUNILVR", "Hindustan Unilever (HUL)"],
+      ["LT", "Larsen & Toubro (L&T)"],
+      ["KOTAKBANK", "Kotak Mahindra Bank"],
+      ["AXISBANK", "Axis Bank"],
+      ["BAJFINANCE", "Bajaj Finance"],
+      ["BAJAJFINSV", "Bajaj Finserv"],
+      ["MARUTI", "Maruti Suzuki India"],
+      ["M&M", "Mahindra & Mahindra"],
+      ["TATASTEEL", "Tata Steel"],
+      ["TATAPOWER", "Tata Power"],
+      ["TATACONSUM", "Tata Consumer Products"],
+      ["TATAELXSI", "Tata Elxsi"],
+      ["TATACOMM", "Tata Communications"],
+      ["TATACHEM", "Tata Chemicals"],
+      ["TATATECH", "Tata Technologies"],
+      ["TMPV", "Tata Motors Passenger Vehicles"],
+      ["TMCV", "Tata Motors (Commercial Vehicles)"],
+      ["TITAN", "Titan Company"],
+      ["TRENT", "Trent"],
+      ["SUNPHARMA", "Sun Pharmaceutical"],
+      ["ASIANPAINT", "Asian Paints"],
+      ["HCLTECH", "HCL Technologies"],
+      ["WIPRO", "Wipro"],
+      ["TECHM", "Tech Mahindra"],
+      ["NTPC", "NTPC"],
+      ["POWERGRID", "Power Grid Corporation"],
+      ["ONGC", "Oil & Natural Gas Corporation"],
+      ["COALINDIA", "Coal India"],
+      ["ULTRACEMCO", "UltraTech Cement"],
+      ["NESTLEIND", "Nestle India"],
+      ["ADANIENT", "Adani Enterprises"],
+      ["ADANIPORTS", "Adani Ports & SEZ"],
+      ["ADANIPOWER", "Adani Power"],
+      ["ADANIGREEN", "Adani Green Energy"],
+      ["ADANIENSOL", "Adani Energy Solutions"],
+      ["ATGL", "Adani Total Gas"],
+      ["AMBUJACEM", "Ambuja Cements"],
+      ["ACC", "ACC Limited"],
+      ["JSWSTEEL", "JSW Steel"],
+      ["JSWENERGY", "JSW Energy"],
+      ["HINDALCO", "Hindalco Industries"],
+      ["VEDL", "Vedanta"],
+      ["HINDZINC", "Hindustan Zinc"],
+      ["GRASIM", "Grasim Industries"],
+      ["CIPLA", "Cipla"],
+      ["DRREDDY", "Dr. Reddy's Laboratories"],
+      ["DIVISLAB", "Divi's Laboratories"],
+      ["LUPIN", "Lupin"],
+      ["AUROPHARMA", "Aurobindo Pharma"],
+      ["TORNTPHARM", "Torrent Pharmaceuticals"],
+      ["BIOCON", "Biocon"],
+      ["APOLLOHOSP", "Apollo Hospitals"],
+      ["MAXHEALTH", "Max Healthcare"],
+      ["FORTIS", "Fortis Healthcare"],
+      ["EICHERMOT", "Eicher Motors (Royal Enfield)"],
+      ["HEROMOTOCO", "Hero MotoCorp"],
+      ["BAJAJ-AUTO", "Bajaj Auto"],
+      ["TVSMOTOR", "TVS Motor Company"],
+      ["ASHOKLEY", "Ashok Leyland"],
+      ["HYUNDAI", "Hyundai Motor India"],
+      ["OLAELEC", "Ola Electric Mobility"],
+      ["BOSCHLTD", "Bosch"],
+      ["MOTHERSON", "Samvardhana Motherson"],
+      ["MRF", "MRF"],
+      ["APOLLOTYRE", "Apollo Tyres"],
+      ["BRITANNIA", "Britannia Industries"],
+      ["DABUR", "Dabur India"],
+      ["MARICO", "Marico"],
+      ["GODREJCP", "Godrej Consumer Products"],
+      ["GODREJPROP", "Godrej Properties"],
+      ["COLPAL", "Colgate-Palmolive India"],
+      ["VBL", "Varun Beverages"],
+      ["UNITDSPR", "United Spirits"],
+      ["SBILIFE", "SBI Life Insurance"],
+      ["HDFCLIFE", "HDFC Life Insurance"],
+      ["ICICIPRULI", "ICICI Prudential Life"],
+      ["ICICIGI", "ICICI Lombard General Insurance"],
+      ["LICI", "Life Insurance Corporation (LIC)"],
+      ["HDFCAMC", "HDFC Asset Management"],
+      ["SBICARD", "SBI Cards"],
+      ["JIOFIN", "Jio Financial Services"],
+      ["SHRIRAMFIN", "Shriram Finance"],
+      ["CHOLAFIN", "Cholamandalam Investment"],
+      ["MUTHOOTFIN", "Muthoot Finance"],
+      ["BAJAJHFL", "Bajaj Housing Finance"],
+      ["LICHSGFIN", "LIC Housing Finance"],
+      ["PFC", "Power Finance Corporation"],
+      ["RECLTD", "REC Limited"],
+      ["IRFC", "Indian Railway Finance Corporation"],
+      ["IREDA", "Indian Renewable Energy Development Agency"],
+      ["INDUSINDBK", "IndusInd Bank"],
+      ["YESBANK", "Yes Bank"],
+      ["IDFCFIRSTB", "IDFC First Bank"],
+      ["FEDERALBNK", "Federal Bank"],
+      ["BANDHANBNK", "Bandhan Bank"],
+      ["AUBANK", "AU Small Finance Bank"],
+      ["PNB", "Punjab National Bank"],
+      ["BANKBARODA", "Bank of Baroda"],
+      ["CANBK", "Canara Bank"],
+      ["UNIONBANK", "Union Bank of India"],
+      ["INDIANB", "Indian Bank"],
+      ["BANKINDIA", "Bank of India"],
+      ["IDBI", "IDBI Bank"],
+      ["BPCL", "Bharat Petroleum"],
+      ["HINDPETRO", "Hindustan Petroleum (HPCL)"],
+      ["IOC", "Indian Oil Corporation"],
+      ["GAIL", "GAIL India"],
+      ["OIL", "Oil India"],
+      ["PETRONET", "Petronet LNG"],
+      ["IGL", "Indraprastha Gas"],
+      ["HAL", "Hindustan Aeronautics"],
+      ["BEL", "Bharat Electronics"],
+      ["BHEL", "Bharat Heavy Electricals"],
+      ["BDL", "Bharat Dynamics"],
+      ["MAZDOCK", "Mazagon Dock Shipbuilders"],
+      ["COCHINSHIP", "Cochin Shipyard"],
+      ["RVNL", "Rail Vikas Nigam"],
+      ["IRCTC", "IRCTC"],
+      ["IRCON", "Ircon International"],
+      ["CONCOR", "Container Corporation of India"],
+      ["SAIL", "Steel Authority of India"],
+      ["NMDC", "NMDC"],
+      ["NATIONALUM", "National Aluminium (NALCO)"],
+      ["JINDALSTEL", "Jindal Steel"],
+      ["NHPC", "NHPC"],
+      ["SJVN", "SJVN"],
+      ["TORNTPOWER", "Torrent Power"],
+      ["SUZLON", "Suzlon Energy"],
+      ["SIEMENS", "Siemens"],
+      ["ABB", "ABB India"],
+      ["CGPOWER", "CG Power & Industrial Solutions"],
+      ["HAVELLS", "Havells India"],
+      ["POLYCAB", "Polycab India"],
+      ["KEI", "KEI Industries"],
+      ["VOLTAS", "Voltas"],
+      ["BLUESTARCO", "Blue Star"],
+      ["DIXON", "Dixon Technologies"],
+      ["CUMMINSIND", "Cummins India"],
+      ["ETERNAL", "Eternal (Zomato)"],
+      ["SWIGGY", "Swiggy"],
+      ["PAYTM", "One97 Communications (Paytm)"],
+      ["NYKAA", "FSN E-Commerce (Nykaa)"],
+      ["POLICYBZR", "PB Fintech (Policybazaar)"],
+      ["NAUKRI", "Info Edge (Naukri)"],
+      ["DMART", "Avenue Supermarts (DMart)"],
+      ["DELHIVERY", "Delhivery"],
+      ["INDIGO", "InterGlobe Aviation (IndiGo)"],
+      ["INDHOTEL", "Indian Hotels (Taj)"],
+      ["JUBLFOOD", "Jubilant FoodWorks"],
+      ["PAGEIND", "Page Industries"],
+      ["KALYANKJIL", "Kalyan Jewellers"],
+      ["DLF", "DLF"],
+      ["LODHA", "Lodha Developers"],
+      ["OBEROIRLTY", "Oberoi Realty"],
+      ["PRESTIGE", "Prestige Estates"],
+      ["PIDILITIND", "Pidilite Industries"],
+      ["BERGEPAINT", "Berger Paints"],
+      ["SRF", "SRF"],
+      ["UPL", "UPL"],
+      ["PIIND", "PI Industries"],
+      ["SHREECEM", "Shree Cement"],
+      ["PERSISTENT", "Persistent Systems"],
+      ["COFORGE", "Coforge"],
+      ["MPHASIS", "Mphasis"],
+      ["OFSS", "Oracle Financial Services Software"],
+      ["KPITTECH", "KPIT Technologies"],
+      ["BSE", "BSE Limited"],
+      ["MCX", "Multi Commodity Exchange"],
+      ["CDSL", "Central Depository Services"],
+      ["CAMS", "Computer Age Management Services"],
+      ["ANGELONE", "Angel One"],
+      ["IDEA", "Vodafone Idea"],
+      ["INDUSTOWER", "Indus Towers"],
+      ["BHARATFORG", "Bharat Forge"],
+      ["ASTRAL", "Astral"],
+      ["SUPREMEIND", "Supreme Industries"],
+      ["ZEEL", "Zee Entertainment"],
+      ["VENKEYS", "Venky's India"]
+    ];
+    const symbolInput = document.getElementById('symbolInput');
+    const exchangeSelect = document.getElementById('exchangeSelect');
+    const suggestBox = document.getElementById('suggestBox');
+    const searchCache = new Map();
+    let suggestions = [], activeIdx = -1, searchTimer = null, searchSeq = 0, goodProxy = 0;
+
+    function localMatches(q) {
+      const score = ([sym, name]) => {
+        const n = name.toLowerCase();
+        if (sym.toLowerCase().startsWith(q)) return 0;
+        if (n.startsWith(q)) return 1;
+        if (n.split(/[\s(]+/).some(w => w.startsWith(q))) return 2;
+        return q.length > 2 && (n.includes(q) || sym.toLowerCase().includes(q)) ? 3 : 9;
+      };
+      return POPULAR.map(p => [score(p), p]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0])
+        .slice(0, 8).map(([, [sym, name]]) => ({ base: sym, name, ext: exchangeSelect.value }));
+    }
+
+    async function liveMatches(q) {
+      if (searchCache.has(q)) return searchCache.get(q);
+      const target = encodeURIComponent(`https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=20&newsCount=0&region=IN&lang=en-IN`);
+      const proxies = [
+        `https://api.allorigins.win/raw?url=${target}`,
+        `https://corsproxy.io/?url=${target}`,
+        `https://api.codetabs.com/v1/proxy?quest=${target}`
+      ];
+      for (let k = 0; k < proxies.length; k++) {
+        const i = (goodProxy + k) % proxies.length;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          const res = await fetch(proxies[i], { signal: ctrl.signal });
+          const data = res.ok ? await res.json() : null;
+          if (!Array.isArray(data?.quotes)) continue;
+          goodProxy = i;
+          const found = data.quotes.filter(x => /\.(NS|BO)$/.test(x.symbol || '')).map(x => ({
+            base: x.symbol.slice(0, -3), ext: x.symbol.slice(-3), name: x.longname || x.shortname || ''
+          }));
+          searchCache.set(q, found);
+          return found;
+        } catch (e) { /* try next proxy */ } finally { clearTimeout(timer); }
+      }
+      return null;
+    }
+
+    function hideSuggestions() {
+      clearTimeout(searchTimer);
+      searchSeq++;
+      suggestions = []; activeIdx = -1;
+      suggestBox.style.display = 'none';
+      symbolInput.setAttribute('aria-expanded', 'false');
+      symbolInput.removeAttribute('aria-activedescendant');
+    }
+
+    function showSuggestions(note) {
+      suggestBox.innerHTML = '';
+      suggestions.forEach((s, i) => {
+        const row = document.createElement('div');
+        row.className = 'suggest-item';
+        row.id = 'suggest-' + i;
+        row.setAttribute('role', 'option');
+        const left = document.createElement('div');
+        const sym = document.createElement('strong');
+        sym.textContent = s.base;
+        const name = document.createElement('div');
+        name.className = 'suggest-name';
+        name.textContent = s.name;
+        left.append(sym, name);
+        const ex = document.createElement('span');
+        ex.className = 'suggest-exch';
+        ex.textContent = s.ext === '.BO' ? 'BSE' : 'NSE';
+        row.append(left, ex);
+        row.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus in the box
+        row.addEventListener('click', () => pickSuggestion(s));
+        suggestBox.appendChild(row);
+      });
+      if (note) {
+        const n = document.createElement('div');
+        n.className = 'suggest-note';
+        n.textContent = note;
+        suggestBox.appendChild(n);
+      }
+      suggestBox.style.display = suggestBox.childElementCount ? 'block' : 'none';
+      symbolInput.setAttribute('aria-expanded', String(suggestBox.childElementCount > 0));
+      markActive();
+    }
+
+    function markActive() {
+      [...suggestBox.querySelectorAll('.suggest-item')].forEach((el, i) => {
+        el.classList.toggle('active', i === activeIdx);
+        el.setAttribute('aria-selected', String(i === activeIdx));
+        if (i === activeIdx) el.scrollIntoView({ block: 'nearest' });
+      });
+      if (activeIdx >= 0) symbolInput.setAttribute('aria-activedescendant', 'suggest-' + activeIdx);
+      else symbolInput.removeAttribute('aria-activedescendant');
+    }
+
+    function pickSuggestion(s) {
+      symbolInput.value = s.base;
+      exchangeSelect.value = s.ext;
+      hideSuggestions();
+      setStatus(`${s.name || s.base} selected. Press "+ Add Share to Track" to add it.`);
+    }
+
+    symbolInput.addEventListener('input', () => {
+      const q = symbolInput.value.trim().toLowerCase();
+      hideSuggestions();
+      if (!q) return;
+      const seq = searchSeq;
+      suggestions = localMatches(q);
+      showSuggestions(q.length > 1 ? 'Searching all shares...' : '');
+      if (q.length < 2) return;
+      searchTimer = setTimeout(async () => {
+        const live = await liveMatches(q);
+        if (seq !== searchSeq) return; // user has typed something else
+        const have = new Set(suggestions.map(s => s.base + s.ext));
+        suggestions.push(...(live || []).filter(s => !have.has(s.base + s.ext)));
+        showSuggestions(live === null ? 'Live search is not responding. Showing popular shares only.'
+          : suggestions.length ? '' : 'No matching NSE/BSE share found.');
+      }, 350);
+    });
+    symbolInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') return hideSuggestions();
+      if (!suggestions.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        activeIdx = activeIdx < 0 && step < 0 ? suggestions.length - 1 : (activeIdx + step + suggestions.length) % suggestions.length;
+        markActive();
+      } else if (e.key === 'Enter' && activeIdx >= 0) {
+        e.preventDefault();
+        pickSuggestion(suggestions[activeIdx]);
+      }
+    });
+    symbolInput.addEventListener('blur', hideSuggestions);
+    document.getElementById('addForm').addEventListener('submit', hideSuggestions);
 
     document.getElementById('driveLoginBtn').addEventListener('click', signInDrive);
     document.getElementById('refreshAllBtn').addEventListener('click', refreshAllStocks);
