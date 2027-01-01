@@ -9,26 +9,37 @@ Share symbols and names come from shares.json. No personal data is used here.
 import datetime as dt, email.utils, json, os, pathlib, sys, time
 import urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 
 OUT = pathlib.Path(sys.argv[1])
 SHARES = json.loads((pathlib.Path(__file__).parent / 'shares.json').read_text(encoding='utf-8'))
 NOW = dt.datetime.now(dt.timezone.utc)
-UA = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'}
+AGENTS = ['Mozilla/5.0', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36']
+failures = {}  # consecutive failures per site; a site that keeps refusing is skipped
 
 
 def get(url, tries=3):
+    site = urllib.parse.urlsplit(url).hostname
+    err = 'skipped, site keeps refusing'
     for n in range(tries):
+        if failures.get(site, 0) >= 12:
+            break
+        u = url.replace('query1.', 'query2.') if n % 2 else url
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=25) as r:
-                return r.read()
+            req = urllib.request.Request(u, headers={'User-Agent': AGENTS[(n // 2) % 2], 'Accept': '*/*'})
+            with urllib.request.urlopen(req, timeout=12) as r:
+                body = r.read()
+            failures[site] = 0
+            return body
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
-            err = e
+            err = f'HTTP {e.code}'
         except Exception as e:
-            err = e
-        time.sleep(3 * (n + 1))
-    print('failed', url[:110], err)
+            err = repr(e)
+        failures[site] = failures.get(site, 0) + 1
+        time.sleep(1.5 * (n + 1))
+    print('failed', url[:120], err, flush=True)
     return None
 
 
@@ -56,7 +67,8 @@ def day(ts):
 def collect_history(old):
     """Daily closes, plus the highest traded price, for 2 years."""
     rows = {}
-    for sym in SHARES:
+
+    def one(sym):
         raw = get(f'https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=2y&interval=1d')
         try:
             r = json.loads(raw)['chart']['result'][0]
@@ -66,7 +78,10 @@ def collect_history(old):
             rows[sym] = {'closes': closes, 'high': round(high, 2)}
         except (TypeError, KeyError, IndexError, ValueError):
             print('no history', sym)
-        time.sleep(0.15)
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(one, SHARES))
+    print('history', len(rows), 'of', len(SHARES))
     if len(rows) < len(SHARES) * 0.5:
         print('too few histories, keeping the old file')
         return old
@@ -105,8 +120,8 @@ def collect_quotes(old, history):
 
 
 def collect_news():
-    done = 0
-    for sym, name in SHARES.items():
+    def one(pair):
+        sym, name = pair
         clean = name.split('(')[0].strip()
         q = urllib.parse.quote(f'"{clean}" (share OR stock OR shares) when:30d')
         raw = get(f'https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en', tries=2)
@@ -120,11 +135,13 @@ def collect_news():
                 when = email.utils.parsedate_to_datetime(it.findtext('pubDate'))
                 items.append({'title': title, 'source': src, 'time': when.isoformat(), 'link': it.findtext('link')})
         except (TypeError, ValueError, ET.ParseError):
-            continue
+            return 0
         items.sort(key=lambda x: x['time'], reverse=True)
         store(f'news/{sym}.json', {'updated': NOW.isoformat(timespec='seconds'), 'items': items[:15]})
-        done += 1
-        time.sleep(0.4)
+        return 1
+
+    with ThreadPoolExecutor(3) as pool:
+        done = sum(pool.map(one, SHARES.items()))
     print('news', done, 'of', len(SHARES))
     return done
 
