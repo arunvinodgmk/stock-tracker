@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Indian Stock Tracker (NSE/BSE)</title>
+  <meta name="description" content="Track NSE and BSE shares, your purchases and company news." />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-180.png" />
+  <meta name="apple-mobile-web-app-title" content="Stock Tracker" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
@@ -15,6 +21,23 @@
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
     body { background: var(--bg); color: var(--text); padding: 24px; line-height: 1.5; }
+    [hidden] { display: none !important; }
+    /* Login page */
+    .login { min-height: calc(100vh - 48px); display: grid; place-items: center; }
+    .login-box { width: 100%; max-width: 400px; }
+    .login-box svg { display: block; width: 100%; height: 110px; margin-bottom: 22px; }
+    .login-box h1 { font-size: 1.9rem; line-height: 1.2; margin-bottom: 10px; }
+    .login-box p { color: var(--muted); font-size: 0.95rem; }
+    .login-box .login-main { width: 100%; padding: 13px 16px; font-size: 1rem; margin: 24px 0 10px; }
+    .login-box .login-main:disabled { opacity: 0.55; cursor: default; }
+    .login-alt { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+    .link-btn { background: none; color: var(--accent); font-weight: 400; padding: 6px 0; text-align: left; }
+    .link-btn:hover { text-decoration: underline; }
+    .login-msg { min-height: 22px; margin-top: 10px; font-size: 0.88rem; color: var(--amber) !important; }
+    .login-note { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 0.82rem !important; }
+    .account { display: flex; align-items: center; gap: 10px; font-size: 0.86rem; color: var(--muted); }
+    .account span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
     .container { max-width: 1200px; margin: 0 auto; }
 
     header {
@@ -159,17 +182,37 @@
   </style>
 </head>
 <body>
-  <div class="container" id="app">
+  <main id="login" class="login" hidden>
+    <div class="login-box">
+      <svg viewBox="0 0 400 110" aria-hidden="true" preserveAspectRatio="none">
+        <polyline points="0,92 34,80 62,86 96,58 128,68 158,46 192,60 226,34 258,48 292,22 326,36 362,12 400,18" fill="none" stroke="var(--accent)" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
+        <line x1="0" y1="109" x2="400" y2="109" stroke="var(--border)" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <h1>Indian Stock Tracker</h1>
+      <p id="loginText">Your NSE and BSE shares, purchases and company news in one place.</p>
+      <button id="loginBtn" type="button" class="login-main" disabled>Loading Google sign-in...</button>
+      <div class="login-alt">
+        <button id="otherAccountBtn" type="button" class="link-btn" hidden>Use another account</button>
+        <button id="guestBtn" type="button" class="link-btn">Continue without signing in</button>
+      </div>
+      <p id="loginMsg" class="login-msg" role="alert"></p>
+      <p class="login-note">Your list is saved in your own Google Drive. This app can only open files that it made, not the rest of your Drive.</p>
+    </div>
+  </main>
+
+  <div class="container" id="app" hidden>
     <header>
       <div>
         <h1>Indian Stock Tracker (NSE / BSE)</h1>
-        <p style="font-size: 0.84rem; color: var(--muted);">Ranked by % fall from 2-year high • Syncs with Google Drive</p>
+        <p style="font-size: 0.84rem; color: var(--muted);">Ranked by % fall from 2-year high</p>
       </div>
       <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
         <span id="lastSyncBadge" class="badge">0 Shares Tracked</span>
-        <button id="driveLoginBtn" type="button" class="secondary">Sign in with Google Drive</button>
         <button id="addListBtn" type="button" style="display:none;"></button>
         <button id="refreshAllBtn" type="button" class="secondary">↻ Update All Prices</button>
+        <button id="installBtn" type="button" class="secondary" hidden>Install app</button>
+        <button id="syncBtn" type="button" hidden>Connect to Google Drive</button>
+        <div class="account"><span id="accountName"></span><button id="signOutBtn" type="button" class="secondary">Sign out</button></div>
       </div>
     </header>
 
@@ -269,13 +312,27 @@
     const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
     const DRIVE_FILE_NAME = 'indian-stock-tracker.json';
 
-    let stocks = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+    let stocks = [];
     let selectedSymbol = null; // the share that is open, if any
     let chart = null;
-    let driveAccessToken = null;
+    let driveAccessToken = null, tokenExpiry = 0;
     let driveFileId = null;
     let driveReady = false; // true only after the Drive copy has been read and merged
-    let tokenClient = null;
+
+    // Who is using the app. Each Google account has its own list on this device.
+    const ACCOUNT_KEY = 'indianStockTracker_account'; // last account that signed in here
+    const OWNER_KEY = 'indianStockTracker_owner';     // account that the original list belongs to
+    let account = null;     // { email, name }, or null when used without signing in
+    let currentKey = null;  // where the open list is saved on this device; null on the login page
+    let session = 0;        // changes whenever another list is opened or closed
+
+    const readJSON = (store, key) => { try { return JSON.parse(store.getItem(key)); } catch (e) { return null; } };
+
+    function keyFor(email) {
+      const owner = localStorage.getItem(OWNER_KEY);
+      if (!owner || owner === email) return STORAGE_KEY;
+      return `${STORAGE_KEY}:${email || 'guest'}`;
+    }
 
     // Prices, 2-year history and news are collected on GitHub by collector/collect.py
     const FEED = 'https://raw.githubusercontent.com/arunvinodgmk/stock-tracker/data/';
@@ -289,19 +346,27 @@
     const fmtINR = (n) => '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
     function saveLocal() {
+      if (!currentKey) return;
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(stocks));
+        localStorage.setItem(currentKey, JSON.stringify(stocks));
       } catch (e) {
         console.error(e);
-        document.getElementById('driveWarning').textContent = 'This browser could not save your list. Please sign in with Google Drive so it is not lost.';
+        document.getElementById('driveWarning').textContent = 'This device could not save your list. Connect to Google Drive so it is not lost.';
       }
     }
 
-    async function save() {
+    // byUser: you changed something, so an expired Google session is renewed. Price updates never do that.
+    async function save(byUser = true) {
       saveLocal();
-      if (driveReady) {
-        try { await saveToDrive(); } catch (e) { driveFailed(e); }
-      }
+      if (!account || !driveReady) return;
+      const mine = session;
+      try {
+        if (Date.now() > tokenExpiry) {
+          if (!byUser) return;
+          await getToken({ prompt: '', login_hint: account.email });
+        }
+        if (mine === session) await saveToDrive();
+      } catch (e) { if (mine === session) driveFailed(e); }
     }
 
     let goodProxy = 0; // the proxy that worked last is tried first
@@ -853,10 +918,12 @@
       if (!stocks.length) return;
       if (refreshing) { if (!auto) refreshAgain = true; return; }
       refreshing = true;
+      const mine = session;
       do {
         refreshAgain = false;
         if (!auto) setStatus('Updating prices...');
         const feed = await applyFeed(auto);
+        if (mine !== session) break;
         lastRefresh = Date.now();
         if (auto && !feed) break; // try again at the next turn
         renderTable();
@@ -874,16 +941,20 @@
             try {
               Object.assign(s, await fetchStockHistory(s.symbol), { lastUpdated: today() });
             } catch (e) { failed.push(s.symbol); }
+            if (mine !== session) break;
           }
         }
+        if (mine !== session) break;
         if (others.length) { renderTable(); if (others.some(s => s.symbol === selectedSymbol)) renderDetails(); }
-        await save();
+        await save(false);
+        if (mine !== session) break;
         const when = feed && priceTime(feed.time);
         if (!feed) setStatus('Could not read the latest prices. Showing the last saved prices. Press "Update All Prices" to try again.');
         else if (failed.length) setStatus(`Prices as of ${when}. Could not get prices for ${failed.slice(0, 5).join(', ')}${failed.length > 5 ? ` and ${failed.length - 5} more` : ''}.`);
         else setStatus(`Prices as of ${when}. Updates every 5 minutes in market hours.`);
       } while (refreshAgain);
       refreshing = false;
+      if (mine !== session && currentKey) refreshAllStocks(); // another list was opened meanwhile
     }
 
     // ---------- My NSE + BSE list (one entry per company) ----------
@@ -1126,7 +1197,7 @@
       const n = missingFromList().length;
       const btn = document.getElementById('addListBtn');
       btn.style.display = n ? '' : 'none';
-      btn.textContent = `+ Add my NSE & BSE list (${n})`;
+      btn.textContent = `+ Add NSE & BSE list (${n})`;
     }
 
     async function addMyList() {
@@ -1170,34 +1241,155 @@
     document.getElementById('excelBtn').addEventListener('click', downloadExcel);
     document.getElementById('closeDetail').addEventListener('click', closeShare);
 
-    function initGoogleDriveAuth() {
-      if (!window.google?.accounts?.oauth2) return setStatus('Google sign-in script still loading.');
-      tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: GOOGLE_CLIENT_ID,
-        scope: DRIVE_SCOPE,
-        callback: async (resp) => {
-          if (resp.error) return setStatus('Google sign-in failed: ' + resp.error);
-          driveAccessToken = resp.access_token;
-          document.getElementById('driveLoginBtn').textContent = 'Drive Connected';
-          setStatus('Signed in. Syncing with Google Drive...');
-          driveReady = false;
-          try { await loadFromDrive(); } catch (e) { driveFailed(e); }
-        }
+    // ---------- Sign-in ----------
+    const TOKEN_KEY = 'indianStockTracker_session';
+    const byId = (id) => document.getElementById(id);
+
+    // Asks Google for access. Google shows its own window; this app never sees a password.
+    function getToken(options) {
+      return new Promise((resolve, reject) => {
+        if (!window.google?.accounts?.oauth2) return reject(new Error('Google sign-in has not loaded. Check your internet connection and reload the page.'));
+        google.accounts.oauth2.initTokenClient({
+          client_id: GOOGLE_CLIENT_ID,
+          scope: DRIVE_SCOPE,
+          callback: (resp) => {
+            if (resp.error) return reject(new Error(resp.error === 'access_denied' ? 'Access was not allowed. Please try again and allow Google Drive access.' : 'Google sign-in failed: ' + resp.error));
+            if (google.accounts.oauth2.hasGrantedAllScopes && !google.accounts.oauth2.hasGrantedAllScopes(resp, DRIVE_SCOPE)) {
+              return reject(new Error('Please tick the Google Drive box when Google asks, so your list can be saved.'));
+            }
+            driveAccessToken = resp.access_token;
+            tokenExpiry = Date.now() + (Number(resp.expires_in) || 3600) * 1000 - 120000;
+            resolve();
+          },
+          error_callback: (e) => reject(new Error(
+            e.type === 'popup_failed_to_open' ? 'Your browser blocked the Google window. Allow pop-ups for this site and try again.'
+              : e.type === 'popup_closed' ? 'The Google window was closed before you finished signing in.' : 'Google sign-in did not finish. Please try again.'))
+        }).requestAccessToken(options);
       });
     }
 
-    function signInDrive() {
-      if (!tokenClient) initGoogleDriveAuth();
-      if (tokenClient) tokenClient.requestAccessToken({ prompt: driveAccessToken ? '' : 'consent' });
+    function rememberSession() {
+      try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ token: driveAccessToken, expiry: tokenExpiry, email: account.email })); } catch (e) { /* only means signing in again */ }
     }
 
-    // Drive problem: keep everything in this browser and ask for a fresh sign-in.
+    function forgetToken() {
+      driveAccessToken = null;
+      tokenExpiry = 0;
+      driveReady = false;
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+
+    async function whoSignedIn() {
+      const { user } = await driveFetch('https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)');
+      if (!user?.emailAddress) throw new Error('Google did not say which account this is. Please try again.');
+      return { email: user.emailAddress, name: user.displayName || user.emailAddress };
+    }
+
+    // From the login page, or to connect again while the app is open
+    async function signIn(options) {
+      const msg = byId('loginMsg'), btn = byId('loginBtn'), label = btn.textContent;
+      msg.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'Signing in...';
+      try {
+        await getToken(options);
+        const who = await whoSignedIn();
+        // Shares added without signing in can be moved into the account
+        const key = keyFor(who.email);
+        let carry = [];
+        if (currentKey && !account && currentKey !== key && stocks.length
+          && confirm(`Add the ${stocks.length} shares from this device to ${who.email}?`)) carry = stocks;
+        if (!localStorage.getItem(OWNER_KEY)) localStorage.setItem(OWNER_KEY, who.email);
+        if (currentKey !== key || account?.email !== who.email) openApp(who);
+        else { account = who; }
+        localStorage.setItem(ACCOUNT_KEY, JSON.stringify(who));
+        rememberSession();
+        if (carry.length) { mergeStocks(carry); saveLocal(); }
+        showAccount();
+        await syncFromDrive();
+      } catch (e) {
+        console.error(e);
+        if (currentKey) driveFailed(e); else { forgetToken(); msg.textContent = e.message; }
+      }
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+
+    async function syncFromDrive() {
+      const mine = session;
+      setStatus('Opening your list from Google Drive...');
+      try { await loadFromDrive(); } catch (e) { if (mine === session) driveFailed(e); }
+    }
+
+    // Opens a list. Without an account it stays on this device only.
+    function openApp(who) {
+      session++;
+      account = who;
+      currentKey = keyFor(who?.email);
+      stocks = readJSON(localStorage, currentKey) || [];
+      selectedSymbol = null;
+      driveFileId = null;
+      driveReady = false;
+      listSearch.value = '';
+      byId('driveWarning').textContent = '';
+      setStatus('');
+      byId('login').hidden = true;
+      byId('app').hidden = false;
+      showAccount();
+      renderTable();
+      renderDetails();
+      if (stocks.length) refreshAllStocks();
+    }
+
+    function showAccount() {
+      byId('accountName').textContent = account ? account.name : 'Not signed in';
+      byId('accountName').title = account ? account.email : '';
+      byId('syncBtn').hidden = driveReady;
+      byId('syncBtn').textContent = account ? 'Connect to Google Drive' : 'Sign in with Google';
+      byId('signOutBtn').textContent = account ? 'Sign out' : 'Close';
+    }
+
+    function showLogin() {
+      const last = readJSON(localStorage, ACCOUNT_KEY);
+      byId('app').hidden = true;
+      byId('login').hidden = false;
+      byId('loginText').textContent = last ? `Welcome back, ${last.name}. Sign in to open your shares.` : 'Your NSE and BSE shares, purchases and company news in one place.';
+      byId('otherAccountBtn').hidden = !last;
+      byId('guestBtn').textContent = last ? 'Open without connecting to Drive' : 'Continue without signing in';
+      byId('loginBtn').dataset.label = last ? `Continue as ${last.name}` : 'Sign in with Google';
+      if (!byId('loginBtn').disabled) byId('loginBtn').textContent = byId('loginBtn').dataset.label;
+      waitForGoogle();
+    }
+
+    function waitForGoogle(tries = 0) {
+      const btn = byId('loginBtn');
+      if (window.google?.accounts?.oauth2) { btn.disabled = false; btn.textContent = btn.dataset.label; return; }
+      if (tries < 40) return setTimeout(() => waitForGoogle(tries + 1), 250);
+      btn.textContent = 'Google sign-in is not available';
+      byId('loginMsg').textContent = 'Check your internet connection and reload the page.';
+    }
+
+    function signOut() {
+      if (account && !driveReady && !confirm('Your latest changes may not be in Google Drive yet. They stay saved on this device and will be added when you sign in again. Sign out?')) return;
+      if (account) localStorage.removeItem(ACCOUNT_KEY);
+      session++;
+      forgetToken();
+      account = null;
+      currentKey = null; // from here nothing more is saved to the closed list
+      stocks = [];
+      selectedSymbol = null;
+      driveFileId = null;
+      renderTable();
+      renderDetails();
+      showLogin();
+    }
+
+    // Drive problem: keep everything on this device and ask to connect again.
     function driveFailed(err) {
       console.error(err);
-      driveReady = false;
-      driveAccessToken = null;
-      document.getElementById('driveLoginBtn').textContent = 'Sign in with Google Drive again';
-      document.getElementById('driveWarning').textContent = ('Not saved to Google Drive. Your data is safe in this browser. Please sign in again.');
+      forgetToken();
+      showAccount();
+      byId('driveWarning').textContent = 'Not saved to Google Drive. Your list is safe on this device. Press "Connect to Google Drive" to save it there.';
     }
 
     async function driveFetch(url, options = {}) {
@@ -1237,21 +1429,27 @@
     }
 
     async function loadFromDrive() {
-      driveFileId = await findDriveFile();
-      if (driveFileId) {
-        const cloudStocks = await driveFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`);
+      const mine = session;
+      const fileId = await findDriveFile();
+      let cloudStocks = [];
+      if (fileId) {
+        cloudStocks = await driveFetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`);
         if (!Array.isArray(cloudStocks)) throw new Error('Unexpected Drive file content');
-        mergeStocks(cloudStocks);
       }
+      if (mine !== session) return; // signed out or switched meanwhile
+      driveFileId = fileId;
+      mergeStocks(cloudStocks);
       driveReady = true;
-      document.getElementById('driveWarning').textContent = '';
+      byId('driveWarning').textContent = '';
+      showAccount();
       renderTable();
       renderDetails();
       await save();
-      refreshAllStocks();
+      if (mine === session) refreshAllStocks();
     }
 
     async function saveToDrive() {
+      const mine = session;
       const metadata = { name: DRIVE_FILE_NAME, mimeType: 'application/json' };
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
@@ -1260,7 +1458,9 @@
         ? `https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=multipart`
         : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
       const saved = await driveFetch(url, { method: driveFileId ? 'PATCH' : 'POST', body: form });
+      if (mine !== session) return;
       if (saved.id) driveFileId = saved.id;
+      rememberSession();
       setStatus('Saved to Google Drive.');
     }
 
@@ -1579,15 +1779,42 @@
     symbolInput.addEventListener('blur', hideSuggestions);
     document.getElementById('addForm').addEventListener('submit', hideSuggestions);
 
-    document.getElementById('driveLoginBtn').addEventListener('click', signInDrive);
+    byId('loginBtn').addEventListener('click', () => {
+      const last = readJSON(localStorage, ACCOUNT_KEY);
+      signIn(last ? { prompt: '', login_hint: last.email } : { prompt: 'select_account' });
+    });
+    byId('otherAccountBtn').addEventListener('click', () => signIn({ prompt: 'select_account' }));
+    byId('guestBtn').addEventListener('click', () => openApp(readJSON(localStorage, ACCOUNT_KEY)));
+    byId('syncBtn').addEventListener('click', () => signIn(account ? { prompt: '', login_hint: account.email } : { prompt: 'select_account' }));
+    byId('signOutBtn').addEventListener('click', signOut);
     document.getElementById('refreshAllBtn').addEventListener('click', () => refreshAllStocks());
     document.getElementById('addListBtn').addEventListener('click', addMyList);
 
-    renderTable();
-    renderDetails();
-    if (stocks.length > 0) refreshAllStocks();
+    // Reloading the page within the hour does not ask you to sign in again
+    (function start() {
+      const last = readJSON(localStorage, ACCOUNT_KEY), saved = readJSON(sessionStorage, TOKEN_KEY);
+      if (last && saved?.email === last.email && saved.expiry > Date.now()) {
+        openApp(last);
+        driveAccessToken = saved.token;
+        tokenExpiry = saved.expiry;
+        syncFromDrive();
+      } else showLogin();
+    })();
     setInterval(autoRefresh, 30000); // checks every 30 seconds whether 5 minutes have passed
     document.addEventListener('visibilitychange', autoRefresh); // catch up when you return to this tab
+
+    // ---------- Install as an app ----------
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+    let installPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; byId('installBtn').hidden = false; });
+    window.addEventListener('appinstalled', () => { byId('installBtn').hidden = true; });
+    byId('installBtn').addEventListener('click', async () => {
+      if (!installPrompt) return;
+      installPrompt.prompt();
+      await installPrompt.userChoice;
+      installPrompt = null;
+      byId('installBtn').hidden = true;
+    });
   </script>
 </body>
 </html>
