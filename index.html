@@ -34,6 +34,10 @@
     .link-btn { background: none; color: var(--accent); font-weight: 400; padding: 6px 0; text-align: left; }
     .link-btn:hover { text-decoration: underline; }
     .login-msg { min-height: 22px; margin-top: 10px; font-size: 0.88rem; color: var(--amber) !important; }
+    .login-install { width: 100%; padding: 11px 16px; margin-top: 8px; }
+    .login-install[hidden] { display: none; }
+    .install-help { margin-top: 10px; font-size: 0.88rem !important; }
+    .install-help:empty { display: none; }
     .login-note { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 0.82rem !important; }
     .account { display: flex; align-items: center; gap: 10px; font-size: 0.86rem; color: var(--muted); }
     .account span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -205,6 +209,8 @@
         <button id="guestBtn" type="button" class="link-btn">Continue without signing in</button>
       </div>
       <p id="loginMsg" class="login-msg" role="alert"></p>
+      <button id="loginInstallBtn" type="button" class="secondary login-install">↓ Install app</button>
+      <p id="installHelp" class="install-help" role="status"></p>
       <p class="login-note">Your list is saved in your own Google Drive. This app can only open files that it made, not the rest of your Drive.</p>
     </div>
   </main>
@@ -1856,15 +1862,32 @@
     // ---------- Install as an app ----------
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
     let installPrompt = null;
-    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; byId('installBtn').hidden = false; });
-    window.addEventListener('appinstalled', () => { byId('installBtn').hidden = true; });
-    byId('installBtn').addEventListener('click', async () => {
-      if (!installPrompt) return;
-      installPrompt.prompt();
-      await installPrompt.userChoice;
+    const inApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    byId('loginInstallBtn').hidden = inApp;
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; byId('installBtn').hidden = false; byId('installHelp').textContent = ''; });
+    window.addEventListener('appinstalled', () => {
       installPrompt = null;
-      byId('installBtn').hidden = true;
+      byId('installBtn').hidden = byId('loginInstallBtn').hidden = true;
+      byId('installHelp').textContent = 'Installed. You can now open Stock Tracker from its icon.';
     });
+    // For browsers that do not let a page open the install window
+    function installSteps() {
+      const ua = navigator.userAgent;
+      if (/iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'On iPhone or iPad: tap the Share button, then "Add to Home Screen".';
+      const already = 'If you have already installed it, open it from its icon. If not, ';
+      if (/Android/.test(ua)) return already + 'open this page in Chrome, tap the ⋮ menu, then "Add to Home screen" or "Install app".';
+      return already + 'open this page in Chrome or Edge and choose the install icon at the right of the address bar.';
+    }
+    async function installApp() {
+      if (!installPrompt) { byId('installHelp').textContent = installSteps(); return; }
+      const prompt = installPrompt;
+      installPrompt = null; // it can be used only once
+      byId('installBtn').hidden = true;
+      prompt.prompt();
+      await prompt.userChoice;
+    }
+    byId('installBtn').addEventListener('click', installApp);
+    byId('loginInstallBtn').addEventListener('click', installApp);
   </script>
 </body>
 </html>
