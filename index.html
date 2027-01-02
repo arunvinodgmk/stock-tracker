@@ -94,8 +94,6 @@
     .container.open { max-width: 1760px; }
     .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
     .detail, .news { display: none; }
-    .narrow-only { display: none; }
-    .open .narrow-only { display: block; font-size: 0.8rem; }
     td { white-space: nowrap; }
     .stock-name { white-space: normal; }
     .cap { font-size: 0.76rem; font-weight: 600; color: var(--accent); white-space: nowrap; }
@@ -114,21 +112,16 @@
     .list-search { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
     .list-search input { flex: 1; min-width: 0; max-width: 420px; background: var(--card); }
     .list-search span { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
-    .open .list-search input { max-width: none; }
 
-    /* A share is open: list on the left, share in the middle, news on the right */
-    .open .layout { grid-template-columns: minmax(330px, 1fr) minmax(0, 1.7fr) minmax(270px, 1fr); }
-    .open .detail, .open .news { display: block; }
-    .open .wide-only { display: none; }
-    .open .table-wrap table { min-width: 0; }
-    .open .table-wrap th, .open .table-wrap td { padding: 9px 7px; font-size: 0.86rem; }
-    .open .table-wrap th { font-size: 0.7rem; }
+    /* A share is open: only the share and its news are shown */
+    .open > header, .open > .controls, .open .list-col { display: none; }
+    .open .layout { grid-template-columns: minmax(0, 2fr) minmax(290px, 1fr); }
+    .open .detail, .open .news { display: block; max-height: calc(100vh - 32px); overflow: auto; position: sticky; top: 16px; }
     .table-wrap, .detail, .news { scrollbar-width: thin; scrollbar-color: #475569 transparent; }
-    .open .spark { width: 62px; height: 26px; }
-    .open .stock-name { overflow-wrap: anywhere; }
-    .open .table-wrap, .open .detail, .open .news { max-height: calc(100vh - 32px); overflow: auto; margin-bottom: 0; }
-    .open .table-wrap { max-height: calc(100vh - 82px); }
-    .open .detail, .open .news, .open .list-col { position: sticky; top: 16px; }
+    .detail-bar {
+      position: sticky; top: -20px; z-index: 2; display: flex; justify-content: space-between; gap: 10px;
+      margin: -20px -20px 14px; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--border);
+    }
 
     .detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
     .detail-head > div:first-child { flex: 1 1 230px; min-width: 0; }
@@ -162,17 +155,12 @@
     .news-item span { display: block; font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
     .news-more { display: inline-block; margin-top: 12px; color: var(--accent); font-size: 0.85rem; }
     .warn { color: var(--amber); font-weight: 400; }
-    .detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .close-btn { padding: 6px 12px; flex-shrink: 0; }
 
-    @media (max-width: 1180px) {
-      .open .layout { grid-template-columns: minmax(290px, 1fr) minmax(0, 1.5fr); }
-      .open .news { grid-column: 1 / -1; position: static; max-height: none; }
-    }
     @media (max-width: 820px) {
       .open .layout { grid-template-columns: minmax(0, 1fr); }
-      .open .list-col { display: none; }
-      .open .detail, .open .news { position: static; max-height: none; }
+      .open .detail, .open .news { position: static; max-height: none; overflow: visible; }
+      .detail-bar { top: 0; }
     }
 
     .panel {
@@ -227,15 +215,9 @@
       th:nth-child(4), td:nth-child(4):not([colspan]) { display: none; } /* date added */
       .spark { width: 96px; height: 28px; }
 
-      .open > header, .open > .controls { display: none; }
-      .open .layout { grid-template-columns: minmax(250px, 1fr) minmax(0, 1.7fr); gap: 10px; }
-      .open .list-col { display: block; }
-      .open .detail, .open .list-col { position: static; }
-      .open .detail { max-height: calc(100vh - 16px); }
-      .open .table-wrap { max-height: calc(100vh - 62px); margin-bottom: 0; }
-      .open .table-wrap th, .open .table-wrap td { padding: 7px 5px; font-size: 0.82rem; }
-      .open .spark { width: 48px; }
-      .open .news { position: static; max-height: none; grid-column: 1 / -1; }
+      .open .layout { grid-template-columns: minmax(0, 1.8fr) minmax(220px, 1fr); gap: 10px; }
+      .open .detail, .open .news { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow: auto; }
+      .detail-bar { top: -12px; margin: -12px -12px 10px; padding: 7px 12px; }
       .panel { padding: 12px; }
       .detail-head h2 { font-size: 1.02rem; }
       .chart-box { height: 210px; }
@@ -252,7 +234,6 @@
       #signUpView li { margin-bottom: 2px; }
     }
     @media (orientation: landscape) and (max-height: 500px) and (max-width: 800px) {
-      .open th:nth-child(3), .open td:nth-child(3) { display: none; } /* small graph: the big one is beside it */
       .account span { max-width: 60px; }
     }
   </style>
@@ -356,14 +337,14 @@
     </div>
 
     <section id="detailSection" class="panel detail" aria-label="Share details">
+      <div class="detail-bar">
+        <button id="closeDetail" type="button" class="secondary close-btn">← Back</button>
+        <button id="excelBtn" type="button" class="secondary close-btn">↓ Download to Excel</button>
+      </div>
       <div class="detail-head">
         <div>
           <h2 id="detailName"></h2>
           <div class="price-line" id="detailPrice"></div>
-        </div>
-        <div class="detail-actions">
-          <button id="excelBtn" type="button" class="secondary close-btn">↓ Download to Excel</button>
-          <button id="closeDetail" type="button" class="secondary close-btn">✕ Close</button>
         </div>
       </div>
       <div id="excelMsg" class="trade-msg" role="status" style="min-height:0;"></div>
@@ -592,7 +573,7 @@
           <td><strong>${esc(s.symbol)}</strong><div class="stock-name"></div><span class="cap" title="Market cap. Click to read about the company."></span></td>
           <td>${sparkline(s)}</td>
           <td class="wide-only">${esc(s.dateAdded)}</td>
-          <td><strong>${s.currentPrice ? fmtINR(s.currentPrice) : 'Waiting...'}</strong><div class="narrow-only ${!s.twoYearHigh ? '' : fallPct > 0 ? 'fall' : 'gain'}">${fallText}</div></td>
+          <td><strong>${s.currentPrice ? fmtINR(s.currentPrice) : 'Waiting...'}</strong></td>
           <td class="wide-only">${s.twoYearHigh ? fmtINR(s.twoYearHigh) : '–'}</td>
           <td class="wide-only ${!s.twoYearHigh ? '' : fallPct > 0 ? 'fall' : 'gain'}">${fallText}</td>
           <td class="wide-only"><strong>${esc(getPosition(s).qty)}</strong></td>
@@ -637,7 +618,9 @@
 
     function openShare(symbol) {
       const changed = selectedSymbol !== symbol;
+      if (!selectedSymbol) listPlace = { table: document.getElementById('tableWrap').scrollTop, page: window.scrollY };
       selectedSymbol = symbol;
+      if (!window.history.state?.share) window.history.pushState({ share: true }, '');
       if (!matchesSearch(stocks.find(s => s.symbol === symbol))) listSearch.value = '';
       renderTable();
       renderDetails();
@@ -650,8 +633,8 @@
       document.getElementById('sellDateInput').value = today();
       document.getElementById('scorecard').innerHTML = '';
       document.getElementById('detailSection').scrollTop = 0;
-      document.getElementById('tableWrap').querySelector('.selected-row')?.scrollIntoView({ block: 'nearest' });
-      if (window.innerWidth <= 820 || window.innerHeight <= 500) window.scrollTo(0, 0);
+      document.getElementById('newsSection').scrollTop = 0;
+      window.scrollTo(0, 0);
       loadNews(symbol);
     }
 
@@ -659,7 +642,16 @@
       selectedSymbol = null;
       renderTable();
       renderDetails();
+      // back to the same place in the list
+      document.getElementById('tableWrap').scrollTop = listPlace.table;
+      window.scrollTo(0, listPlace.page);
+      if (window.history.state?.share) window.history.back();
     }
+
+    // The phone's or browser's own Back button also returns to the list
+    let listPlace = { table: 0, page: 0 };
+    window.history.scrollRestoration = 'manual';
+    window.addEventListener('popstate', (e) => { if (selectedSymbol && !e.state?.share) closeShare(); });
 
     function renderDetails() {
       const stock = stocks.find(s => s.symbol === selectedSymbol);
@@ -1569,7 +1561,7 @@
       console.error(err);
       forgetToken();
       showAccount();
-      byId('driveWarning').textContent = 'Not saved to Google Drive. Your list is safe on this device. Press "Connect to Google Drive" to save it there.';
+      byId('driveWarning').textContent = 'Not saved to Google Drive. Your list is safe on this device. On the page with all your shares, press "Connect to Google Drive" to save it there.';
     }
 
     async function driveFetch(url, options = {}) {
