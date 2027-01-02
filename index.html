@@ -72,6 +72,7 @@
     button:hover { opacity: 0.9; }
     button.secondary { background: #334155; color: var(--text); }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .remove-share { margin-top: 22px; width: 100%; padding: 10px 14px; color: #fca5a5; background: transparent; border: 1px solid #7f1d1d; }
     button.danger { background: var(--red); color: #fff; padding: 5px 10px; font-size: 0.78rem; }
 
     .table-wrap {
@@ -334,6 +335,7 @@
       </div>
       <h3>Your transactions</h3>
       <div id="tradeList"></div>
+      <button id="removeShareBtn" type="button" class="secondary remove-share">Remove this share from my list</button>
     </section>
 
     <aside id="newsSection" class="panel news" aria-label="Company news">
@@ -695,6 +697,19 @@
       renderTable();
       renderDetails();
       await save();
+    }
+
+    async function removeShare() {
+      const s = stocks.find(x => x.symbol === selectedSymbol);
+      if (!s) return;
+      const name = s.name ? `${s.name} (${s.symbol})` : s.symbol;
+      const buys = (s.purchases || []).length, sells = (s.sales || []).length;
+      const trades = [buys && `${buys} purchase${buys > 1 ? 's' : ''}`, sells && `${sells} sale${sells > 1 ? 's' : ''}`].filter(Boolean).join(' and ');
+      if (!confirm(`Remove ${name} from your list?` + (trades ? `\n\nWARNING: the ${trades} you saved for it will also be deleted. This cannot be undone.` : '\n\nYou can add it again later.'))) return;
+      stocks = stocks.filter(x => x !== s);
+      closeShare();
+      await save();
+      if (!account || driveReady) setStatus(`${name} was removed from your list.`);
     }
 
     async function removeTrade(stock, kind, index) {
@@ -1277,7 +1292,7 @@
     function updateAddListButton() {
       const n = missingFromList().length;
       const btn = document.getElementById('addListBtn');
-      btn.style.display = n ? '' : 'none';
+      btn.style.display = n > MY_LIST.length / 2 ? '' : 'none'; // not for a few shares removed on purpose
       btn.textContent = `+ Add NSE & BSE list (${n})`;
     }
 
@@ -1325,6 +1340,7 @@
     });
     document.getElementById('excelBtn').addEventListener('click', downloadExcel);
     document.getElementById('closeDetail').addEventListener('click', closeShare);
+    document.getElementById('removeShareBtn').addEventListener('click', removeShare);
 
     // ---------- Sign-in ----------
     const TOKEN_KEY = 'indianStockTracker_session';
@@ -1513,28 +1529,45 @@
       return data.files?.[0]?.id || null;
     }
 
-    // Combine the Drive list into this browser's list. Nothing is dropped from either side.
-    function mergeTrades(cloud = [], mine = []) {
-      const key = (p) => `${p.date}|${p.price}|${p.qty}`;
-      const merged = [...cloud];
-      const unmatched = merged.map(key);
-      for (const p of mine) {
-        const i = unmatched.indexOf(key(p));
-        if (i >= 0) unmatched.splice(i, 1); else merged.push(p);
+    // What this device and Drive both had after the last save. It shows what was deleted since then,
+    // so a share or purchase removed on one device does not come back from another.
+    const tradeKey = (p) => `${p.date}|${p.price}|${p.qty}`;
+    const syncedKey = () => currentKey + ':synced';
+    const snapshot = (list) => Object.fromEntries(list.map(s => [s.symbol, [(s.purchases || []).map(tradeKey), (s.sales || []).map(tradeKey)]]));
+    const sameTrades = (s, base) => JSON.stringify(snapshot([s])[s.symbol]) === JSON.stringify(base);
+
+    function mergeTrades(cloud = [], mine = [], base = []) {
+      const count = (keys, k) => keys.filter(x => x === k).length;
+      const ck = cloud.map(tradeKey), mk = mine.map(tradeKey), all = [...cloud, ...mine];
+      const merged = [];
+      for (const k of new Set([...ck, ...mk])) {
+        const c = count(ck, k), m = count(mk, k), b = count(base, k);
+        const n = c < b || m < b ? Math.min(c, m) : Math.max(c, m);
+        for (let i = 0; i < n; i++) merged.push({ ...all.find(p => tradeKey(p) === k) });
       }
       return merged;
     }
 
-    function mergeStocks(cloudStocks) {
+    // Combine the Drive list into this browser's list. Without a base nothing is dropped from either side.
+    function mergeStocks(cloudStocks, base = null) {
+      if (base) {
+        const inCloud = new Set(cloudStocks.map(c => c.symbol));
+        const here = new Set(stocks.map(s => s.symbol));
+        // Removed on another device, or removed here. Kept if it has purchases or sales that the other side never saw.
+        stocks = stocks.filter(s => inCloud.has(s.symbol) || !base[s.symbol] || !sameTrades(s, base[s.symbol]));
+        cloudStocks = cloudStocks.filter(c => here.has(c.symbol) || !base[c.symbol] || !sameTrades(c, base[c.symbol]));
+      }
       for (const c of cloudStocks) {
         const mine = stocks.find(s => s.symbol === c.symbol);
         if (!mine) { stocks.push(c); continue; }
-        const purchases = mergeTrades(c.purchases, mine.purchases);
-        const sales = mergeTrades(c.sales, mine.sales);
+        const [bp, bs] = base?.[c.symbol] || [];
+        const purchases = mergeTrades(c.purchases, mine.purchases, bp);
+        const sales = mergeTrades(c.sales, mine.sales, bs);
         const dateAdded = [mine.dateAdded, c.dateAdded].filter(Boolean).sort()[0];
         const newer = (c.lastUpdated || '') > (mine.lastUpdated || '') ? c : mine;
         Object.assign(mine, c, newer, { dateAdded, purchases, sales });
       }
+      if (selectedSymbol && !stocks.some(s => s.symbol === selectedSymbol)) selectedSymbol = null;
     }
 
     async function loadFromDrive() {
@@ -1547,7 +1580,8 @@
       }
       if (mine !== session) return; // signed out or switched meanwhile
       driveFileId = fileId;
-      mergeStocks(cloudStocks);
+      // An empty list on either side is more likely a lost copy than a wish to delete everything
+      mergeStocks(cloudStocks, fileId && cloudStocks.length && stocks.length ? readJSON(localStorage, syncedKey()) : null);
       if (!fileId && !stocks.length) addStarterShares(); // a new account starts with the full list, without any purchases
       driveReady = true;
       byId('driveWarning').textContent = '';
@@ -1559,7 +1593,7 @@
     }
 
     async function saveToDrive() {
-      const mine = session;
+      const mine = session, sent = snapshot(stocks);
       const metadata = { name: DRIVE_FILE_NAME, mimeType: 'application/json' };
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
@@ -1570,6 +1604,7 @@
       const saved = await driveFetch(url, { method: driveFileId ? 'PATCH' : 'POST', body: form });
       if (mine !== session) return;
       if (saved.id) driveFileId = saved.id;
+      try { localStorage.setItem(syncedKey(), JSON.stringify(sent)); } catch (e) { /* only means deletions are not recognised elsewhere */ }
       rememberSession();
       setStatus('Saved to Google Drive.');
     }
