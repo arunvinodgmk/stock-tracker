@@ -10,7 +10,8 @@
   <link rel="icon" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" href="icons/icon-180.png" />
   <meta name="apple-mobile-web-app-title" content="Stock Tracker" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- Exact versions with a checksum: the browser refuses them if anyone changes the file -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.0/dist/chart.umd.js" integrity="sha384-iU8HYtnGQ8Cy4zl7gbNMOhsDTTKX02BTXptVP/vqAWIaTfM7isw76iyZCsjL2eVi" crossorigin="anonymous"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     :root {
@@ -34,6 +35,12 @@
     .link-btn { background: none; color: var(--accent); font-weight: 400; padding: 6px 0; text-align: left; }
     .link-btn:hover { text-decoration: underline; }
     .login-msg { min-height: 22px; margin-top: 10px; font-size: 0.88rem; color: var(--amber) !important; }
+    .login-box [hidden] { display: none; }
+    .signup-line { margin-top: 14px; }
+    .signup-line .link-btn { font-size: inherit; }
+    #signUpView h2 { font-size: 1.15rem; margin: 18px 0 10px; }
+    #signUpView ul { padding-left: 18px; color: var(--muted); font-size: 0.92rem; line-height: 1.5; }
+    #signUpView li { margin-bottom: 7px; }
     .login-install { width: 100%; padding: 11px 16px; margin-top: 8px; }
     .login-install[hidden] { display: none; }
     .install-help { margin-top: 10px; font-size: 0.88rem !important; }
@@ -202,11 +209,25 @@
         <line x1="0" y1="109" x2="400" y2="109" stroke="var(--border)" vector-effect="non-scaling-stroke"/>
       </svg>
       <h1>Indian Stock Tracker</h1>
+      <div id="signInView">
       <p id="loginText">Your NSE and BSE shares, purchases and company news in one place.</p>
       <button id="loginBtn" type="button" class="login-main" disabled>Loading Google sign-in...</button>
       <div class="login-alt">
         <button id="otherAccountBtn" type="button" class="link-btn" hidden>Use another account</button>
         <button id="guestBtn" type="button" class="link-btn">Continue without signing in</button>
+      </div>
+      <p class="signup-line">New here? <button id="showSignUpBtn" type="button" class="link-btn">Sign up</button></p>
+      </div>
+      <div id="signUpView" hidden>
+        <h2>Sign up</h2>
+        <ul>
+          <li>You use your own Google account. There is no new password.</li>
+          <li>Google will ask if this app may save a file in your Google Drive. Please allow it.</li>
+          <li>Your shares and purchases are saved there, in a file named indian-stock-tracker.json. It uses your own Drive space, usually about 1 MB.</li>
+          <li>The app cannot open your other Drive files, and your list is not sent to the person who made the app.</li>
+        </ul>
+        <button id="signUpBtn" type="button" class="login-main" disabled>Loading Google sign-in...</button>
+        <p class="signup-line">Already signed up? <button id="showSignInBtn" type="button" class="link-btn">Sign in</button></p>
       </div>
       <p id="loginMsg" class="login-msg" role="alert"></p>
       <button id="loginInstallBtn" type="button" class="secondary login-install">↓ Install app</button>
@@ -346,7 +367,7 @@
 
     function keyFor(email) {
       const owner = localStorage.getItem(OWNER_KEY);
-      if (!owner || owner === email) return STORAGE_KEY;
+      if (!owner || owner === email || (owner === 'device' && !email)) return STORAGE_KEY;
       return `${STORAGE_KEY}:${email || 'guest'}`;
     }
 
@@ -360,6 +381,7 @@
     const weekly = (h) => h.filter((_, i) => (h.length - 1 - i) % 5 === 0);
     const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0];
 
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`); // saved text is never read as page code
     const setStatus = (msg) => document.getElementById('statusMsg').textContent = msg;
     const fmtINR = (n) => '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -509,13 +531,13 @@
         tr.onkeydown = (e) => { if (e.key === 'Enter') openShare(s.symbol); };
         tr.innerHTML = `
           <td class="wide-only"><strong>#${idx + 1}</strong></td>
-          <td><strong>${s.symbol}</strong><div class="stock-name"></div><span class="cap" title="Market cap. Click to read about the company."></span></td>
+          <td><strong>${esc(s.symbol)}</strong><div class="stock-name"></div><span class="cap" title="Market cap. Click to read about the company."></span></td>
           <td>${sparkline(s)}</td>
-          <td class="wide-only">${s.dateAdded}</td>
+          <td class="wide-only">${esc(s.dateAdded)}</td>
           <td><strong>${s.currentPrice ? fmtINR(s.currentPrice) : 'Waiting...'}</strong><div class="narrow-only ${!s.twoYearHigh ? '' : fallPct > 0 ? 'fall' : 'gain'}">${fallText}</div></td>
           <td class="wide-only">${s.twoYearHigh ? fmtINR(s.twoYearHigh) : '–'}</td>
           <td class="wide-only ${!s.twoYearHigh ? '' : fallPct > 0 ? 'fall' : 'gain'}">${fallText}</td>
-          <td class="wide-only"><strong>${getPosition(s).qty}</strong></td>
+          <td class="wide-only"><strong>${esc(getPosition(s).qty)}</strong></td>
         `;
         tr.cells[1].querySelector('.stock-name').textContent = s.name || '';
         const cap = tr.cells[1].querySelector('.cap');
@@ -597,7 +619,7 @@
       renderAbout(stock);
 
       const history = fullHistory.get(stock.symbol) || stock.history || [];
-      chart = new Chart(document.getElementById('priceChart').getContext('2d'), {
+      if (window.Chart) chart = new Chart(document.getElementById('priceChart').getContext('2d'), {
         type: 'line',
         data: {
           labels: history.map(h => h.date),
@@ -626,7 +648,7 @@
       const pos = getPosition(stock);
       const value = pos.qty * stock.currentPrice;
       const money = (n) => `<b class="${n < 0 ? 'fall' : 'gain'}">${n < 0 ? '-' : '+'}${fmtINR(Math.abs(n))}</b>`;
-      const stats = [['Quantity held', pos.qty]];
+      const stats = [['Quantity held', esc(pos.qty)]];
       if (pos.qty > 0) {
         stats.push(['Average buy price', fmtINR(pos.avg)], ['Amount invested', fmtINR(pos.cost)]);
         if (stock.currentPrice) stats.push(['Value now', fmtINR(value)], ['Profit / loss now', money(value - pos.cost)]);
@@ -646,7 +668,7 @@
         const div = document.createElement('div');
         div.className = 'purchase-item';
         div.innerHTML = `
-          <div><strong>${t.kind === 'sales' ? 'Sold' : 'Bought'} ${t.qty}</strong> @ ${fmtINR(t.price)}<br><span style="font-size:0.78rem;color:var(--muted);">${t.date}</span></div>
+          <div><strong>${t.kind === 'sales' ? 'Sold' : 'Bought'} ${esc(t.qty)}</strong> @ ${fmtINR(t.price)}<br><span style="font-size:0.78rem;color:var(--muted);">${esc(t.date)}</span></div>
           <button class="danger" type="button" aria-label="Delete this transaction">✕</button>`;
         div.querySelector('button').onclick = () => removeTrade(stock, t.kind, t.i);
         list.appendChild(div);
@@ -698,6 +720,8 @@
       if (window.XLSX) return Promise.resolve();
       return new Promise((resolve, reject) => {
         const s = document.createElement('script');
+        s.integrity = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
+        s.crossOrigin = 'anonymous';
         s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
         s.onload = resolve;
         s.onerror = () => { s.remove(); reject(new Error('Excel tool did not load')); };
@@ -1342,20 +1366,28 @@
     }
 
     // From the login page, or to connect again while the app is open
-    async function signIn(options) {
-      const msg = byId('loginMsg'), btn = byId('loginBtn'), label = btn.textContent;
+    async function signIn(options, signingUp = false) {
+      const msg = byId('loginMsg'), btn = byId(signingUp ? 'signUpBtn' : 'loginBtn'), label = btn.textContent;
       msg.textContent = '';
       btn.disabled = true;
       btn.textContent = 'Signing in...';
       try {
         await getToken(options);
         const who = await whoSignedIn();
+        const hadFile = signingUp && !!(await findDriveFile());
+        // First sign-in on this device: the list already here may belong to someone else
+        let asked = false;
+        if (!localStorage.getItem(OWNER_KEY)) {
+          const here = readJSON(localStorage, STORAGE_KEY) || [];
+          asked = here.length > 0;
+          const mine = !asked || confirm(`This device already has a list of ${here.length} shares. Is it yours?\n\nOK: add it to ${who.email}\nCancel: keep it separate`);
+          localStorage.setItem(OWNER_KEY, mine ? who.email : 'device');
+        }
         // Shares added without signing in can be moved into the account
         const key = keyFor(who.email);
         let carry = [];
-        if (currentKey && !account && currentKey !== key && stocks.length
+        if (!asked && currentKey && !account && currentKey !== key && stocks.length
           && confirm(`Add the ${stocks.length} shares from this device to ${who.email}?`)) carry = stocks;
-        if (!localStorage.getItem(OWNER_KEY)) localStorage.setItem(OWNER_KEY, who.email);
         if (currentKey !== key || account?.email !== who.email) openApp(who);
         else { account = who; }
         localStorage.setItem(ACCOUNT_KEY, JSON.stringify(who));
@@ -1363,9 +1395,13 @@
         if (carry.length) { mergeStocks(carry); saveLocal(); }
         showAccount();
         await syncFromDrive();
+        if (signingUp && driveReady) setStatus(hadFile ? 'You had already signed up, so your saved list was opened.' : 'You are signed up. Your list is saved in your own Google Drive.');
       } catch (e) {
         console.error(e);
-        if (currentKey) driveFailed(e); else { forgetToken(); msg.textContent = e.message; }
+        if (currentKey) driveFailed(e); else {
+          forgetToken();
+          msg.textContent = e.message + (signingUp ? ' If Google said "Access blocked", ask the person who shared this app to open it for new users.' : '');
+        }
       }
       btn.disabled = false;
       btn.textContent = label;
@@ -1414,14 +1450,26 @@
       byId('guestBtn').textContent = last ? 'Open without connecting to Drive' : 'Continue without signing in';
       byId('loginBtn').dataset.label = last ? `Continue as ${last.name}` : 'Sign in with Google';
       if (!byId('loginBtn').disabled) byId('loginBtn').textContent = byId('loginBtn').dataset.label;
+      showSignUp(false);
       waitForGoogle();
     }
 
+    function showSignUp(on) {
+      byId('signUpView').hidden = !on;
+      byId('signInView').hidden = on;
+      byId('loginMsg').textContent = '';
+    }
+
     function waitForGoogle(tries = 0) {
-      const btn = byId('loginBtn');
-      if (window.google?.accounts?.oauth2) { btn.disabled = false; btn.textContent = btn.dataset.label; return; }
+      const btn = byId('loginBtn'), up = byId('signUpBtn');
+      if (window.google?.accounts?.oauth2) {
+        btn.disabled = up.disabled = false;
+        btn.textContent = btn.dataset.label;
+        up.textContent = 'Sign up with Google';
+        return;
+      }
       if (tries < 40) return setTimeout(() => waitForGoogle(tries + 1), 250);
-      btn.textContent = 'Google sign-in is not available';
+      btn.textContent = up.textContent = 'Google sign-in is not available';
       byId('loginMsg').textContent = 'Check your internet connection and reload the page.';
     }
 
@@ -1839,6 +1887,10 @@
       const last = readJSON(localStorage, ACCOUNT_KEY);
       signIn(last ? { prompt: '', login_hint: last.email } : { prompt: 'select_account' });
     });
+    byId('showSignUpBtn').addEventListener('click', () => showSignUp(true));
+    byId('showSignInBtn').addEventListener('click', () => showSignUp(false));
+    // 'consent' makes Google always show what the app is asking for
+    byId('signUpBtn').addEventListener('click', () => signIn({ prompt: 'select_account consent' }, true));
     byId('otherAccountBtn').addEventListener('click', () => signIn({ prompt: 'select_account' }));
     byId('guestBtn').addEventListener('click', () => openApp(readJSON(localStorage, ACCOUNT_KEY)));
     byId('syncBtn').addEventListener('click', () => signIn(account ? { prompt: '', login_hint: account.email } : { prompt: 'select_account' }));
