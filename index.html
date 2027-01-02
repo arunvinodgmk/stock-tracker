@@ -130,7 +130,8 @@
     .open .table-wrap { max-height: calc(100vh - 82px); }
     .open .detail, .open .news, .open .list-col { position: sticky; top: 16px; }
 
-    .detail-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
+    .detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
+    .detail-head > div:first-child { flex: 1 1 230px; min-width: 0; }
     .detail-head h2 { font-size: 1.2rem; line-height: 1.3; }
     .price-line { font-size: 0.9rem; color: var(--muted); }
     .price-line strong { color: var(--text); font-size: 1.15rem; }
@@ -200,6 +201,60 @@
     .suggest-exch { font-size: 0.72rem; color: var(--accent); flex-shrink: 0; }
     .suggest-note { padding: 9px 12px; font-size: 0.8rem; color: var(--muted); }
     .status-msg { font-size: 0.82rem; color: var(--amber); margin-top: 6px; min-height: 18px; }
+    /* Phone held sideways: little height, so the headings shrink and the list gets the room */
+    @media (orientation: landscape) and (max-height: 500px) {
+      body { padding: 10px 14px; }
+      header { flex-wrap: nowrap; gap: 10px; margin-bottom: 8px; padding-bottom: 8px; }
+      header h1 { font-size: 1rem; white-space: nowrap; }
+      header p { display: none; }
+      header > div:first-child { min-width: 0; }
+      header h1 { overflow: hidden; text-overflow: ellipsis; }
+      header > div:last-child { flex-wrap: nowrap !important; gap: 7px !important; flex-shrink: 0; }
+      header button { padding: 6px 9px; font-size: 0.78rem; white-space: nowrap; }
+      .badge { white-space: nowrap; font-size: 0.74rem; padding: 3px 8px; }
+      .account { gap: 7px; min-width: 0; font-size: 0.78rem; }
+      .account span { max-width: 90px; }
+      .controls { flex-wrap: nowrap; padding: 8px; margin-bottom: 6px; gap: 8px; }
+      .controls label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      .controls button { white-space: nowrap; }
+      .status-msg { font-size: 0.78rem; min-height: 0; margin-bottom: 4px; }
+      .list-search { margin-bottom: 6px; }
+      .list-search input, .controls input, .controls select { padding: 7px 10px; }
+      .table-wrap { max-height: calc(100vh - 62px); margin-bottom: 8px; }
+      table { min-width: 0; }
+      th, td { padding: 7px 8px; font-size: 0.86rem; }
+      th { font-size: 0.68rem; }
+      th:nth-child(4), td:nth-child(4):not([colspan]) { display: none; } /* date added */
+      .spark { width: 96px; height: 28px; }
+
+      .open > header, .open > .controls { display: none; }
+      .open .layout { grid-template-columns: minmax(250px, 1fr) minmax(0, 1.7fr); gap: 10px; }
+      .open .list-col { display: block; }
+      .open .detail, .open .list-col { position: static; }
+      .open .detail { max-height: calc(100vh - 16px); }
+      .open .table-wrap { max-height: calc(100vh - 62px); margin-bottom: 0; }
+      .open .table-wrap th, .open .table-wrap td { padding: 7px 5px; font-size: 0.82rem; }
+      .open .spark { width: 48px; }
+      .open .news { position: static; max-height: none; grid-column: 1 / -1; }
+      .panel { padding: 12px; }
+      .detail-head h2 { font-size: 1.02rem; }
+      .chart-box { height: 210px; }
+
+      .login { min-height: calc(100vh - 20px); }
+      .login-box { max-width: 560px; }
+      .login-box svg { display: none; }
+      .login-box h1 { font-size: 1.4rem; margin-bottom: 4px; }
+      .login-box .login-main { margin: 12px 0 6px; padding: 10px 16px; }
+      .signup-line { margin-top: 4px; }
+      .login-msg { min-height: 0; margin-top: 4px; }
+      .login-note { margin-top: 10px; padding-top: 8px; }
+      #signUpView h2 { margin: 6px 0 4px; }
+      #signUpView li { margin-bottom: 2px; }
+    }
+    @media (orientation: landscape) and (max-height: 500px) and (max-width: 800px) {
+      .open th:nth-child(3), .open td:nth-child(3) { display: none; } /* small graph: the big one is beside it */
+      .account span { max-width: 60px; }
+    }
   </style>
 </head>
 <body>
@@ -596,7 +651,7 @@
       document.getElementById('scorecard').innerHTML = '';
       document.getElementById('detailSection').scrollTop = 0;
       document.getElementById('tableWrap').querySelector('.selected-row')?.scrollIntoView({ block: 'nearest' });
-      if (window.innerWidth <= 820) window.scrollTo(0, 0);
+      if (window.innerWidth <= 820 || window.innerHeight <= 500) window.scrollTo(0, 0);
       loadNews(symbol);
     }
 
