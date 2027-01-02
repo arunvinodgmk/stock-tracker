@@ -224,6 +224,7 @@
           <li>You use your own Google account. There is no new password.</li>
           <li>Google will ask if this app may save a file in your Google Drive. Please allow it.</li>
           <li>Your shares and purchases are saved there, in a file named indian-stock-tracker.json. It uses your own Drive space, usually about 1 MB.</li>
+          <li>You start with a ready list of over 200 NSE and BSE shares.</li>
           <li>The app cannot open your other Drive files, and your list is not sent to the person who made the app.</li>
         </ul>
         <button id="signUpBtn" type="button" class="login-main" disabled>Loading Google sign-in...</button>
@@ -1280,12 +1281,16 @@
       btn.textContent = `+ Add NSE & BSE list (${n})`;
     }
 
+    function addStarterShares() {
+      for (const [sym, name] of missingFromList()) {
+        stocks.push({ symbol: /\.BO$/.test(sym) ? sym : sym + '.NS', name, dateAdded: today(), currentPrice: 0, history: [], purchases: [], sales: [] });
+      }
+    }
+
     async function addMyList() {
       const missing = missingFromList();
       if (!missing.length || !confirm(`Add ${missing.length} shares to your list? Your existing shares and purchases will not change.`)) return;
-      for (const [sym, name] of missing) {
-        stocks.push({ symbol: /\.BO$/.test(sym) ? sym : sym + '.NS', name, dateAdded: today(), currentPrice: 0, history: [], purchases: [], sales: [] });
-      }
+      addStarterShares();
       renderTable();
       renderDetails();
       await save();
@@ -1543,6 +1548,7 @@
       if (mine !== session) return; // signed out or switched meanwhile
       driveFileId = fileId;
       mergeStocks(cloudStocks);
+      if (!fileId && !stocks.length) addStarterShares(); // a new account starts with the full list, without any purchases
       driveReady = true;
       byId('driveWarning').textContent = '';
       showAccount();
