@@ -46,6 +46,9 @@
     .install-help { margin-top: 10px; font-size: 0.88rem !important; }
     .install-help:empty { display: none; }
     .login-note { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 0.82rem !important; }
+    .login-links { margin-top: 10px; font-size: 0.82rem !important; }
+    .login-links a { margin-right: 16px; }
+    .login-box a { color: var(--accent); }
     .account { display: flex; align-items: center; gap: 10px; font-size: 0.86rem; color: var(--muted); }
     .account span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -264,6 +267,7 @@
           <li>You start with a ready list of over 200 NSE and BSE shares.</li>
           <li>The app cannot open your other Drive files, and your list is not sent to the person who made the app.</li>
         </ul>
+        <p class="signup-agree">The app gives information only, not investment advice. By signing up you agree to the <a href="terms.html">Terms</a> and <a href="privacy.html">Privacy Policy</a>.</p>
         <button id="signUpBtn" type="button" class="login-main" disabled>Loading Google sign-in...</button>
         <p class="signup-line">Already signed up? <button id="showSignInBtn" type="button" class="link-btn">Sign in</button></p>
       </div>
@@ -271,6 +275,7 @@
       <button id="loginInstallBtn" type="button" class="secondary login-install">↓ Install app</button>
       <p id="installHelp" class="install-help" role="status"></p>
       <p class="login-note">Your list is saved in your own Google Drive. This app can only open files that it made, not the rest of your Drive.</p>
+      <p class="login-links"><a href="privacy.html">Privacy Policy</a> <a href="terms.html">Terms of Service</a></p>
     </div>
   </main>
 

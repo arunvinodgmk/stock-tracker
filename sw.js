@@ -13,7 +13,8 @@ self.addEventListener('fetch', (e) => {
   const own = url.origin === self.location.origin;
   if (e.request.method !== 'GET' || !(own || url.hostname === 'cdn.jsdelivr.net')) return; // Google, prices and news go straight through
   const page = e.request.mode === 'navigate';
-  const key = page ? './' : e.request;
+  const other = /\/(privacy|terms)\.html$/.test(url.pathname); // must not take the place of the saved app
+  const key = page && !other ? './' : e.request;
   e.respondWith((async () => {
     try {
       const res = await fetch(page ? new Request(e.request.url, { cache: 'no-cache' }) : e.request);
